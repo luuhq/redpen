@@ -444,14 +444,15 @@ async function submitFileComment(body: string): Promise<void> {
   >
     <!-- Sticky file header -->
     <header
-      class="sticky top-12 z-20 flex flex-wrap items-center gap-2 rounded-t-lg border-b border-zinc-800 bg-zinc-900/95 px-3 py-2 backdrop-blur"
+      class="sticky top-12 z-20 flex cursor-pointer flex-wrap items-center gap-2 rounded-t-lg border-b border-zinc-800 bg-zinc-900/95 px-3 py-2 backdrop-blur"
+      @click="emit('toggle-collapse')"
     >
       <button
         type="button"
         class="rounded p-0.5 text-zinc-500 transition-colors hover:bg-zinc-800 hover:text-zinc-200"
         :aria-expanded="!collapsed"
         :title="collapsed ? 'Expand file diff' : 'Collapse file diff'"
-        @click="emit('toggle-collapse')"
+        @click.stop="emit('toggle-collapse')"
       >
         <svg
           class="h-3.5 w-3.5 transition-transform"
