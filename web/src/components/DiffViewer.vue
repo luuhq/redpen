@@ -18,6 +18,10 @@ const { viewMode, showResolved } = useCommits()
 
 const collapsedFiles = ref<Set<string>>(new Set())
 
+const resolvedThreadCount = computed(
+  () => props.threads.filter((thread) => thread.status === 'resolved').length,
+)
+
 watch(
   () => props.commit.commit_id,
   () => {
@@ -122,6 +126,12 @@ const unmatchedGroups = computed(() => {
           @change="onShowResolvedChange"
         />
         Show resolved
+        <span
+          v-if="resolvedThreadCount > 0"
+          class="inline-flex min-w-4 items-center justify-center rounded-full bg-zinc-800 px-1 py-0.5 text-[10px] font-semibold leading-none text-zinc-400"
+        >
+          {{ resolvedThreadCount }}
+        </span>
       </label>
 
       <div class="ml-auto flex items-center gap-1.5">

@@ -204,6 +204,14 @@ const commitThreads = computed(() =>
   }),
 )
 
+const resolvedThreadCount = computed(
+  () => props.threads.filter((thread) => thread.status === 'resolved').length,
+)
+
+function toggleShowResolved(): void {
+  showResolved.value = !showResolved.value
+}
+
 async function copyField(field: 'change' | 'commit', value: string): Promise<void> {
   const ok = await copyText(value)
   if (!ok) return
@@ -473,6 +481,39 @@ onUnmounted(() => {
         </div>
 
         <div class="ml-auto flex flex-wrap items-center gap-2">
+          <button
+            v-if="resolvedThreadCount > 0"
+            type="button"
+            class="inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-medium transition-colors"
+            :class="
+              showResolved
+                ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-200'
+                : 'border-zinc-700/80 bg-zinc-900 text-zinc-300 hover:border-zinc-600 hover:bg-zinc-800'
+            "
+            :aria-pressed="showResolved"
+            :title="showResolved ? 'Hide resolved comment threads' : 'Show resolved comment threads'"
+            @click="toggleShowResolved"
+          >
+            <svg class="h-3.5 w-3.5" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+              <path
+                fill-rule="evenodd"
+                d="M16.704 5.29a1 1 0 010 1.42l-7.5 7.5a1 1 0 01-1.42 0l-3.5-3.5a1 1 0 111.42-1.42l2.79 2.79 6.79-6.79a1 1 0 011.42 0z"
+                clip-rule="evenodd"
+              />
+            </svg>
+            <span>{{ showResolved ? 'Hide resolved' : 'Show resolved' }}</span>
+            <span
+              class="inline-flex min-w-4 items-center justify-center rounded-full px-1 py-0.5 text-[10px] font-semibold leading-none"
+              :class="
+                showResolved
+                  ? 'bg-emerald-500/25 text-emerald-200'
+                  : 'bg-zinc-800 text-zinc-400'
+              "
+            >
+              {{ resolvedThreadCount }}
+            </span>
+          </button>
+
           <button
             type="button"
             class="inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-medium transition-colors"
