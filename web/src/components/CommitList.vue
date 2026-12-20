@@ -279,12 +279,20 @@ onUnmounted(() => {
 
         <span
           v-if="
+            commit.empty ||
             commit.bookmarks.length > 0 ||
             (commit.remote_bookmarks?.length ?? 0) > 0 ||
             commit.tags.length > 0
           "
           class="mt-1.5 flex flex-wrap gap-1"
         >
+          <span
+            v-if="commit.empty"
+            class="max-w-full shrink-0 rounded border border-zinc-600/60 bg-zinc-800/60 px-1.5 py-0.5 text-[10px] font-medium leading-tight text-zinc-300"
+            title="Empty commit (no file changes)"
+          >
+            empty
+          </span>
           <span
             v-for="bookmark in commit.bookmarks"
             :key="`b-${bookmark}`"
