@@ -74,6 +74,9 @@ function toggleSidebar(): void {
 }
 
 let initialized = false
+const AUTO_REFRESH_INTERVAL_MS = 30_000
+let autoRefreshTimer: number | null = null
+let autoRefreshInFlight: Promise<void> | null = null
 
 const unresolvedCount = computed(
   () => activeRepo.value?.unresolved_count ?? unresolvedThreads.value.length,
@@ -128,6 +131,10 @@ watch(
   },
 )
 
+function onWindowFocus(): void {
+  void refreshActiveRepo()
+}
+
 onMounted(async () => {
   await loadRepos()
   initialized = true
@@ -136,11 +143,38 @@ onMounted(async () => {
     await loadRepoView(activeRepoId.value)
   }
   startEvents()
+  window.addEventListener('focus', onWindowFocus)
+  autoRefreshTimer = window.setInterval(() => {
+    void refreshActiveRepo()
+  }, AUTO_REFRESH_INTERVAL_MS)
 })
 
 onBeforeUnmount(() => {
   stopEvents()
+  window.removeEventListener('focus', onWindowFocus)
+  if (autoRefreshTimer !== null) {
+    window.clearInterval(autoRefreshTimer)
+    autoRefreshTimer = null
+  }
 })
+
+async function refreshActiveRepo(): Promise<void> {
+  if (!initialized || refreshing.value || autoRefreshInFlight) return
+  if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+  const repoId = activeRepoId.value
+  if (!repoId) return
+  const promise = (async () => {
+    try {
+      await loadRepos()
+      if (activeRepoId.value !== repoId) return
+      await Promise.all([loadCommits(repoId), loadUnresolvedThreads(repoId)])
+    } finally {
+      autoRefreshInFlight = null
+    }
+  })()
+  autoRefreshInFlight = promise
+  await promise
+}
 
 async function handleRefresh(): Promise<void> {
   if (refreshing.value) return
