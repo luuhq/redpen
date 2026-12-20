@@ -60,6 +60,8 @@ body {
   font-size: 12.5px;
   line-height: 1.55;
   tab-size: 4;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 /* Safely rendered Markdown inside comment bubbles */

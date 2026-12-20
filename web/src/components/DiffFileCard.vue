@@ -575,7 +575,14 @@ async function submitFileComment(body: string): Promise<void> {
         v-else-if="viewMode === 'unified'"
         class="overflow-x-auto rounded-b-lg"
       >
-        <table class="w-full min-w-max border-collapse font-mono">
+        <table class="w-full table-fixed border-collapse font-mono">
+          <colgroup>
+            <col class="w-10" />
+            <col class="w-10" />
+            <col class="w-7" />
+            <col class="w-5" />
+            <col />
+          </colgroup>
           <tbody>
             <template v-for="(hunk, hunkIndex) in file.hunks" :key="hunkIndex">
               <tr>
@@ -605,16 +612,16 @@ async function submitFileComment(body: string): Promise<void> {
                   @click="handleLineClick(hunkIndex, lineIndex, $event)"
                 >
                   <td
-                    class="w-10 min-w-10 select-none px-2 py-0.5 text-right text-[11px] leading-[1.55] text-zinc-600"
+                    class="w-10 min-w-10 select-none px-2 py-0.5 text-right align-top text-[11px] leading-[1.55] text-zinc-600"
                   >
                     {{ line.old_line ?? '' }}
                   </td>
                   <td
-                    class="w-10 min-w-10 select-none px-2 py-0.5 text-right text-[11px] leading-[1.55] text-zinc-600"
+                    class="w-10 min-w-10 select-none px-2 py-0.5 text-right align-top text-[11px] leading-[1.55] text-zinc-600"
                   >
                     {{ line.new_line ?? '' }}
                   </td>
-                  <td class="w-7 min-w-7 select-none p-0 text-center align-middle">
+                  <td class="w-7 min-w-7 select-none p-0 text-center align-top">
                     <button
                       type="button"
                       class="inline-flex h-5 w-5 items-center justify-center rounded border border-transparent text-sm font-bold leading-none text-zinc-400 opacity-0 transition-all hover:border-red-500/40 hover:bg-red-500/15 hover:text-red-300 focus:opacity-100 group-hover/line:opacity-100"
@@ -633,7 +640,7 @@ async function submitFileComment(body: string): Promise<void> {
                   </td>
                   <td class="p-0 align-top">
                     <code
-                      class="diff-code hljs block min-h-[1.2rem] whitespace-pre px-2 py-0.5"
+                      class="diff-code hljs block min-h-[1.2rem] px-2 py-0.5"
                       v-html="highlightLine(line.content, displayPath)"
                     ></code>
                   </td>
@@ -694,7 +701,7 @@ async function submitFileComment(body: string): Promise<void> {
 
       <!-- Split diff -->
       <div v-else class="overflow-x-auto rounded-b-lg">
-        <table class="w-full min-w-max border-collapse font-mono">
+        <table class="w-full border-collapse font-mono">
           <tbody>
             <template v-for="hunkEntry in splitHunks" :key="hunkEntry.hunkIndex">
               <tr>
@@ -719,13 +726,13 @@ async function submitFileComment(body: string): Promise<void> {
                   <!-- Left (old) side -->
                   <td
                     v-if="row.left"
-                    class="w-10 min-w-10 select-none px-2 py-0.5 text-right text-[11px] leading-[1.55] text-zinc-600"
+                    class="w-10 min-w-10 select-none px-2 py-0.5 text-right align-top text-[11px] leading-[1.55] text-zinc-600"
                   >
                     {{ row.left.line.old_line ?? '' }}
                   </td>
                   <td v-else class="w-10 min-w-10 bg-zinc-900/30"></td>
 
-                  <td v-if="row.left" class="w-7 min-w-7 select-none p-0 text-center align-middle">
+                  <td v-if="row.left" class="w-7 min-w-7 select-none p-0 text-center align-top">
                     <button
                       type="button"
                       class="inline-flex h-5 w-5 items-center justify-center rounded border border-transparent text-sm font-bold leading-none text-zinc-400 opacity-0 transition-all hover:border-red-500/35 hover:bg-red-500/15 hover:text-red-300 focus:opacity-100 group-hover/line:opacity-100"
@@ -752,7 +759,7 @@ async function submitFileComment(body: string): Promise<void> {
                         {{ lineMarker(row.left.line) }}
                       </span>
                       <code
-                        class="diff-code hljs block min-h-[1.2rem] whitespace-pre px-2 py-0.5"
+                        class="diff-code hljs block min-w-0 flex-1 min-h-[1.2rem] px-2 py-0.5"
                         v-html="highlightLine(row.left.line.content, displayPath)"
                       ></code>
                     </div>
@@ -764,13 +771,13 @@ async function submitFileComment(body: string): Promise<void> {
                   <!-- Right (new) side -->
                   <td
                     v-if="row.right"
-                    class="w-10 min-w-10 border-l border-zinc-800/70 select-none px-2 py-0.5 text-right text-[11px] leading-[1.55] text-zinc-600"
+                    class="w-10 min-w-10 border-l border-zinc-800/70 select-none px-2 py-0.5 text-right align-top text-[11px] leading-[1.55] text-zinc-600"
                   >
                     {{ row.right.line.new_line ?? '' }}
                   </td>
                   <td v-else class="w-10 min-w-10 border-l border-zinc-800/70 bg-zinc-900/30"></td>
 
-                  <td v-if="row.right" class="w-7 min-w-7 select-none p-0 text-center align-middle">
+                  <td v-if="row.right" class="w-7 min-w-7 select-none p-0 text-center align-top">
                     <button
                       type="button"
                       class="inline-flex h-5 w-5 items-center justify-center rounded border border-transparent text-sm font-bold leading-none text-zinc-400 opacity-0 transition-all hover:border-red-500/35 hover:bg-red-500/15 hover:text-red-300 focus:opacity-100 group-hover/line:opacity-100"
@@ -797,7 +804,7 @@ async function submitFileComment(body: string): Promise<void> {
                         {{ lineMarker(row.right.line) }}
                       </span>
                       <code
-                        class="diff-code hljs block min-h-[1.2rem] whitespace-pre px-2 py-0.5"
+                        class="diff-code hljs block min-w-0 flex-1 min-h-[1.2rem] px-2 py-0.5"
                         v-html="highlightLine(row.right.line.content, displayPath)"
                       ></code>
                     </div>
