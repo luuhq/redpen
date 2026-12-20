@@ -75,31 +75,6 @@ onUnmounted(() => {
     class="relative z-40 flex h-14 shrink-0 items-center gap-2 border-b border-zinc-800 bg-zinc-950/95 px-3 backdrop-blur sm:gap-3 sm:px-4"
   >
     <div class="flex shrink-0 items-center gap-2">
-      <button
-        type="button"
-        class="rounded-md border p-1.5 transition-colors"
-        :class="
-          sidebarOpen
-            ? 'border-zinc-700/80 bg-zinc-900 text-zinc-200 hover:border-zinc-600 hover:bg-zinc-800'
-            : 'border-zinc-800 bg-zinc-950 text-zinc-500 hover:border-zinc-700 hover:bg-zinc-900 hover:text-zinc-300'
-        "
-        :aria-expanded="sidebarOpen"
-        :title="sidebarOpen ? 'Hide commit sidebar' : 'Show commit sidebar'"
-        :aria-label="sidebarOpen ? 'Hide commit sidebar' : 'Show commit sidebar'"
-        @click="emit('toggle-sidebar')"
-      >
-        <svg
-          class="h-4 w-4"
-          viewBox="0 0 20 20"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.5"
-          aria-hidden="true"
-        >
-          <rect x="3" y="3.5" width="14" height="13" rx="2" />
-          <path d="M8 3.5v13" />
-        </svg>
-      </button>
       <img
         src="/redpen-icon.png"
         alt=""
@@ -342,6 +317,32 @@ onUnmounted(() => {
           />
         </svg>
         <span class="hidden sm:inline">{{ refreshing ? 'Refreshing...' : 'Refresh' }}</span>
+      </button>
+
+      <button
+        type="button"
+        class="rounded-md border p-1.5 transition-colors"
+        :class="
+          sidebarOpen
+            ? 'border-zinc-700/80 bg-zinc-900 text-zinc-200 hover:border-zinc-600 hover:bg-zinc-800'
+            : 'border-zinc-800 bg-zinc-950 text-zinc-500 hover:border-zinc-700 hover:bg-zinc-900 hover:text-zinc-300'
+        "
+        :aria-expanded="sidebarOpen"
+        :title="sidebarOpen ? 'Hide commit sidebar' : 'Show commit sidebar'"
+        :aria-label="sidebarOpen ? 'Hide commit sidebar' : 'Show commit sidebar'"
+        @click="emit('toggle-sidebar')"
+      >
+        <svg
+          class="h-4 w-4"
+          viewBox="0 0 20 20"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.5"
+          aria-hidden="true"
+        >
+          <rect x="3" y="3.5" width="14" height="13" rx="2" />
+          <path d="M8 3.5v13" />
+        </svg>
       </button>
     </div>
   </header>
