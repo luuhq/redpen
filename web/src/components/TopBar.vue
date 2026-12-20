@@ -9,6 +9,7 @@ defineProps<{
   drawerOpen: boolean
   sidebarOpen: boolean
   refreshing?: boolean
+  fetching?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -18,6 +19,7 @@ const emit = defineEmits<{
   'edit-repo': [repo: Repository]
   'remove-repo': [repo: Repository]
   refresh: []
+  fetch: []
 }>()
 
 const { repos, activeRepo, activeRepoId, selectRepo } = useRepos()
@@ -294,6 +296,29 @@ onUnmounted(() => {
             {{ unresolvedCount }}
           </span>
         </span>
+      </button>
+
+      <button
+        type="button"
+        class="inline-flex items-center gap-1.5 rounded-md border border-zinc-700/80 bg-zinc-900 px-2.5 py-1.5 text-xs font-medium text-zinc-200 transition-colors hover:border-zinc-600 hover:bg-zinc-800 disabled:cursor-wait disabled:opacity-60"
+        :disabled="fetching || !activeRepoId"
+        title="Fetch from Git remotes"
+        @click="emit('fetch')"
+      >
+        <svg
+          class="h-3.5 w-3.5"
+          :class="{ 'animate-bounce': fetching }"
+          viewBox="0 0 20 20"
+          fill="currentColor"
+          aria-hidden="true"
+        >
+          <path
+            fill-rule="evenodd"
+            d="M2.75 10a.75.75 0 01.75.75v4.5c0 .138.112.25.25.25h12.5a.25.25 0 00.25-.25v-4.5a.75.75 0 011.5 0v4.5A1.75 1.75 0 0116.25 17H3.75A1.75 1.75 0 012 15.25v-4.5a.75.75 0 01.75-.75zm7.25-8a.75.75 0 011.5 0v8.19l2.47-2.47a.75.75 0 111.06 1.06l-3.75 3.75a.75.75 0 01-1.06 0L6.72 8.78a.75.75 0 011.06-1.06L10.25 10.19V2z"
+            clip-rule="evenodd"
+          />
+        </svg>
+        <span class="hidden sm:inline">{{ fetching ? 'Fetching...' : 'Fetch' }}</span>
       </button>
 
       <button

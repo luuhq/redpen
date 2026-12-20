@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { getErrorMessage, gitFetch as apiGitFetch } from './api/client'
 import CommitHeader from './components/CommitHeader.vue'
 import CommitList from './components/CommitList.vue'
 import DiffViewer from './components/DiffViewer.vue'
@@ -47,6 +48,10 @@ const editingRepo = ref<Repository | null>(null)
 const repoPendingDelete = ref<Repository | null>(null)
 const drawerOpen = ref(false)
 const refreshing = ref(false)
+const fetching = ref(false)
+const fetchNotice = ref<string | null>(null)
+const fetchError = ref<string | null>(null)
+let fetchNoticeTimer: number | null = null
 const bootstrapped = ref(false)
 
 const SIDEBAR_KEY = 'redpen.sidebarOpen'
@@ -156,6 +161,10 @@ onBeforeUnmount(() => {
     window.clearInterval(autoRefreshTimer)
     autoRefreshTimer = null
   }
+  if (fetchNoticeTimer !== null) {
+    window.clearTimeout(fetchNoticeTimer)
+    fetchNoticeTimer = null
+  }
 })
 
 async function refreshActiveRepo(): Promise<void> {
@@ -174,6 +183,50 @@ async function refreshActiveRepo(): Promise<void> {
   })()
   autoRefreshInFlight = promise
   await promise
+}
+
+function dismissFetchStatus(): void {
+  if (fetchNoticeTimer !== null) {
+    window.clearTimeout(fetchNoticeTimer)
+    fetchNoticeTimer = null
+  }
+  fetchNotice.value = null
+  fetchError.value = null
+}
+
+function showFetchNotice(message: string): void {
+  fetchError.value = null
+  fetchNotice.value = message
+  if (fetchNoticeTimer !== null) {
+    window.clearTimeout(fetchNoticeTimer)
+  }
+  fetchNoticeTimer = window.setTimeout(() => {
+    fetchNotice.value = null
+    fetchNoticeTimer = null
+  }, 4000)
+}
+
+async function handleFetch(): Promise<void> {
+  if (fetching.value) return
+  const repoId = activeRepoId.value
+  if (!repoId) return
+  fetching.value = true
+  fetchError.value = null
+  try {
+    const result = await apiGitFetch(repoId)
+    const output = result.output?.trim()
+    showFetchNotice(output || 'Fetched from Git remotes.')
+    await refreshActiveRepo()
+  } catch (error) {
+    if (fetchNoticeTimer !== null) {
+      window.clearTimeout(fetchNoticeTimer)
+      fetchNoticeTimer = null
+    }
+    fetchNotice.value = null
+    fetchError.value = getErrorMessage(error)
+  } finally {
+    fetching.value = false
+  }
 }
 
 async function handleRefresh(): Promise<void> {
@@ -273,13 +326,53 @@ async function handleJumpToThread(thread: ThreadWithComments): Promise<void> {
       :drawer-open="drawerOpen"
       :sidebar-open="sidebarOpen"
       :refreshing="refreshing"
+      :fetching="fetching"
       @toggle-drawer="toggleDrawer"
       @toggle-sidebar="toggleSidebar"
       @open-add-repo="openAddRepo"
       @edit-repo="openEditRepo"
       @remove-repo="openRemoveRepo"
       @refresh="handleRefresh"
+      @fetch="handleFetch"
     />
+
+    <Transition
+      enter-active-class="transition-opacity duration-150"
+      enter-from-class="opacity-0"
+      leave-active-class="transition-opacity duration-150"
+      leave-to-class="opacity-0"
+    >
+      <div
+        v-if="fetchError || fetchNotice"
+        class="fixed right-4 top-16 z-50 max-w-md rounded-lg border px-3 py-2 shadow-2xl shadow-black/50 backdrop-blur"
+        :class="
+          fetchError
+            ? 'border-rose-500/40 bg-rose-950/90 text-rose-200'
+            : 'border-emerald-500/40 bg-emerald-950/90 text-emerald-200'
+        "
+        :role="fetchError ? 'alert' : 'status'"
+      >
+        <div class="flex items-start gap-2">
+          <pre
+            class="max-h-32 min-w-0 flex-1 overflow-auto whitespace-pre-wrap break-words font-mono text-[11px] leading-relaxed"
+          >{{ fetchError || fetchNotice }}</pre>
+          <button
+            type="button"
+            class="shrink-0 rounded p-0.5 opacity-70 transition-opacity hover:bg-white/10 hover:opacity-100"
+            aria-label="Dismiss fetch status"
+            @click="dismissFetchStatus"
+          >
+            <svg class="h-3.5 w-3.5" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+              <path
+                fill-rule="evenodd"
+                d="M4.293 4.293a1 1 0 011.414 0L10 8.586l4.293-4.293a1 1 0 111.414 1.414L11.414 10l4.293 4.293a1 1 0 01-1.414 1.414L10 11.414l-4.293 4.293a1 1 0 01-1.414-1.414L8.586 10 4.293 5.707a1 1 0 010-1.414z"
+                clip-rule="evenodd"
+              />
+            </svg>
+          </button>
+        </div>
+      </div>
+    </Transition>
 
     <div class="flex min-h-0 flex-1">
       <!-- Left sidebar: commit log -->
