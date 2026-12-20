@@ -701,7 +701,15 @@ async function submitFileComment(body: string): Promise<void> {
 
       <!-- Split diff -->
       <div v-else class="overflow-x-auto rounded-b-lg">
-        <table class="w-full border-collapse font-mono">
+        <table class="w-full table-fixed border-collapse font-mono text-[12.5px]">
+          <colgroup>
+            <col class="w-10" />
+            <col class="w-7" />
+            <col />
+            <col class="w-10" />
+            <col class="w-7" />
+            <col />
+          </colgroup>
           <tbody>
             <template v-for="hunkEntry in splitHunks" :key="hunkEntry.hunkIndex">
               <tr>
@@ -747,7 +755,7 @@ async function submitFileComment(body: string): Promise<void> {
 
                   <td
                     v-if="row.left"
-                    class="w-1/2 p-0 align-top"
+                    class="min-w-0 p-0 align-top"
                     :class="splitCellClass(hunkEntry.hunkIndex, row.left.lineIndex, row.left.line)"
                     @click="handleLineClick(hunkEntry.hunkIndex, row.left.lineIndex, $event)"
                   >
@@ -764,7 +772,7 @@ async function submitFileComment(body: string): Promise<void> {
                       ></code>
                     </div>
                   </td>
-                  <td v-else class="w-1/2 bg-zinc-900/25 p-0">
+                  <td v-else class="min-w-0 bg-zinc-900/25 p-0">
                     <div class="h-5"></div>
                   </td>
 
@@ -792,7 +800,7 @@ async function submitFileComment(body: string): Promise<void> {
 
                   <td
                     v-if="row.right"
-                    class="w-1/2 p-0 align-top"
+                    class="min-w-0 p-0 align-top"
                     :class="splitCellClass(hunkEntry.hunkIndex, row.right.lineIndex, row.right.line)"
                     @click="handleLineClick(hunkEntry.hunkIndex, row.right.lineIndex, $event)"
                   >
@@ -809,7 +817,7 @@ async function submitFileComment(body: string): Promise<void> {
                       ></code>
                     </div>
                   </td>
-                  <td v-else class="w-1/2 bg-zinc-900/25 p-0">
+                  <td v-else class="min-w-0 bg-zinc-900/25 p-0">
                     <div class="h-5"></div>
                   </td>
                 </tr>
