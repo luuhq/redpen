@@ -49,6 +49,30 @@ const drawerOpen = ref(false)
 const refreshing = ref(false)
 const bootstrapped = ref(false)
 
+const SIDEBAR_KEY = 'redpen.sidebarOpen'
+
+function readSidebarOpen(): boolean {
+  try {
+    return window.localStorage.getItem(SIDEBAR_KEY) !== 'false'
+  } catch {
+    return true
+  }
+}
+
+const sidebarOpen = ref(readSidebarOpen())
+
+watch(sidebarOpen, (open) => {
+  try {
+    window.localStorage.setItem(SIDEBAR_KEY, String(open))
+  } catch {
+    // Ignore storage errors.
+  }
+})
+
+function toggleSidebar(): void {
+  sidebarOpen.value = !sidebarOpen.value
+}
+
 let initialized = false
 
 const unresolvedCount = computed(
@@ -213,8 +237,10 @@ async function handleJumpToThread(thread: ThreadWithComments): Promise<void> {
     <TopBar
       :unresolved-count="unresolvedCount"
       :drawer-open="drawerOpen"
+      :sidebar-open="sidebarOpen"
       :refreshing="refreshing"
       @toggle-drawer="toggleDrawer"
+      @toggle-sidebar="toggleSidebar"
       @open-add-repo="openAddRepo"
       @edit-repo="openEditRepo"
       @remove-repo="openRemoveRepo"
@@ -223,7 +249,7 @@ async function handleJumpToThread(thread: ThreadWithComments): Promise<void> {
 
     <div class="flex min-h-0 flex-1">
       <!-- Left sidebar: commit log -->
-      <CommitList v-if="repos.length > 0" />
+      <CommitList v-if="repos.length > 0" v-show="sidebarOpen" />
 
       <!-- Main pane -->
       <main
