@@ -303,8 +303,17 @@ onUnmounted(() => {
               v-for="bookmark in commit.bookmarks"
               :key="`hb-${bookmark}`"
               class="rounded border border-sky-500/30 bg-sky-500/10 px-1.5 py-0.5 text-[10px] font-medium text-sky-300"
+              :title="`Bookmark: ${bookmark}`"
             >
               {{ bookmark }}
+            </span>
+            <span
+              v-for="remoteBookmark in commit.remote_bookmarks"
+              :key="`hrb-${remoteBookmark}`"
+              class="rounded border border-teal-500/30 bg-teal-500/10 px-1.5 py-0.5 text-[10px] font-medium text-teal-300"
+              :title="`Remote bookmark: ${remoteBookmark}`"
+            >
+              {{ remoteBookmark }}
             </span>
             <span
               v-for="tag in commit.tags"
@@ -552,7 +561,7 @@ onUnmounted(() => {
 
         <div>
           <h3 class="mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
-            Bookmarks on this commit ({{ commit.bookmarks.length }})
+            Local bookmarks on this commit ({{ commit.bookmarks.length }})
           </h3>
           <p
             v-if="commit.bookmarks.length === 0"

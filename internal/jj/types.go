@@ -18,6 +18,7 @@ type Commit struct {
 	AuthorTimestamp    string   `json:"author_timestamp"`
 	CommitterTimestamp string   `json:"committer_timestamp"`
 	Bookmarks          []string `json:"bookmarks"`
+	RemoteBookmarks    []string `json:"remote_bookmarks"`
 	Tags               []string `json:"tags"`
 	Empty              bool     `json:"empty"`
 	Conflict           bool     `json:"conflict"`

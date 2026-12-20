@@ -42,7 +42,8 @@ const logTemplate = `"{" ++
   "\"author_email\":" ++ json(author.email()) ++ "," ++
   "\"author_timestamp\":" ++ json(author.timestamp()) ++ "," ++
   "\"committer_timestamp\":" ++ json(committer.timestamp()) ++ "," ++
-  "\"bookmarks\":[" ++ bookmarks.map(|b| json(b.name())).join(",") ++ "]," ++
+  "\"bookmarks\":[" ++ local_bookmarks.map(|b| json(b.name())).join(",") ++ "]," ++
+  "\"remote_bookmarks\":[" ++ remote_bookmarks.filter(|b| b.remote() != "git").map(|b| json(stringify(b.name() ++ "@" ++ b.remote()))).join(",") ++ "]," ++
   "\"tags\":[" ++ tags.map(|t| json(t.name())).join(",") ++ "]," ++
   "\"empty\":" ++ if(empty, "true", "false") ++ "," ++
   "\"conflict\":" ++ if(conflict, "true", "false") ++ "," ++
@@ -201,6 +202,9 @@ func (c *Client) log(ctx context.Context, repoPath, revset string, limit int) ([
 		}
 		if commit.Bookmarks == nil {
 			commit.Bookmarks = []string{}
+		}
+		if commit.RemoteBookmarks == nil {
+			commit.RemoteBookmarks = []string{}
 		}
 		if commit.Tags == nil {
 			commit.Tags = []string{}

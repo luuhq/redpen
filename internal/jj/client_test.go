@@ -380,6 +380,38 @@ func TestGitIntegration(t *testing.T) {
 	if remoteRef == "" {
 		t.Fatal("remote main ref is empty after push")
 	}
+	pushedCommit, err := client.Log(ctx, dir, first.ChangeID, 1)
+	if err != nil || len(pushedCommit) != 1 {
+		t.Fatalf("Log(first after push): %v (len=%d)", err, len(pushedCommit))
+	}
+	if !hasString(pushedCommit[0].Bookmarks, "main") {
+		t.Errorf("local bookmarks after push = %v, want main", pushedCommit[0].Bookmarks)
+	}
+	if !hasString(pushedCommit[0].RemoteBookmarks, "main@origin") {
+		t.Errorf("remote bookmarks after push = %v, want main@origin", pushedCommit[0].RemoteBookmarks)
+	}
+	if hasString(pushedCommit[0].RemoteBookmarks, "main@git") {
+		t.Errorf("remote bookmarks after push = %v, must not include the internal @git remote", pushedCommit[0].RemoteBookmarks)
+	}
+
+	// A remote bookmark must not leak into the local bookmarks list when the
+	// local bookmark points elsewhere.
+	if _, err := client.SetBookmark(ctx, dir, "main", "root()", true); err != nil {
+		t.Fatalf("SetBookmark(main, root()): %v", err)
+	}
+	movedCommit, err := client.Log(ctx, dir, first.ChangeID, 1)
+	if err != nil || len(movedCommit) != 1 {
+		t.Fatalf("Log(first after moving main away): %v (len=%d)", err, len(movedCommit))
+	}
+	if hasString(movedCommit[0].Bookmarks, "main") {
+		t.Errorf("local bookmarks after moving main away = %v, must not contain main", movedCommit[0].Bookmarks)
+	}
+	if !hasString(movedCommit[0].RemoteBookmarks, "main@origin") {
+		t.Errorf("remote bookmarks after moving main away = %v, want main@origin", movedCommit[0].RemoteBookmarks)
+	}
+	if _, err := client.SetBookmark(ctx, dir, "main", first.ChangeID, false); err != nil {
+		t.Fatalf("SetBookmark(main, first): %v", err)
+	}
 
 	// Add a new commit to the bare remote through a regular git clone.
 	gitWork := filepath.Join(t.TempDir(), "work")

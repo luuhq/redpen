@@ -24,6 +24,7 @@ export interface Commit {
   author_timestamp: string
   committer_timestamp: string
   bookmarks: string[]
+  remote_bookmarks: string[]
   tags: string[]
   empty: boolean
   conflict: boolean

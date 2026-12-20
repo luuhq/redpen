@@ -278,7 +278,11 @@ onUnmounted(() => {
         </span>
 
         <span
-          v-if="commit.bookmarks.length > 0 || commit.tags.length > 0"
+          v-if="
+            commit.bookmarks.length > 0 ||
+            (commit.remote_bookmarks?.length ?? 0) > 0 ||
+            commit.tags.length > 0
+          "
           class="mt-1.5 flex flex-wrap gap-1"
         >
           <span
@@ -288,6 +292,14 @@ onUnmounted(() => {
             :title="`Bookmark: ${bookmark}`"
           >
             {{ bookmark }}
+          </span>
+          <span
+            v-for="remoteBookmark in commit.remote_bookmarks"
+            :key="`rb-${remoteBookmark}`"
+            class="max-w-full truncate rounded border border-teal-500/30 bg-teal-500/10 px-1.5 py-0.5 text-[10px] font-medium leading-tight text-teal-300"
+            :title="`Remote bookmark: ${remoteBookmark}`"
+          >
+            {{ remoteBookmark }}
           </span>
           <span
             v-for="tag in commit.tags"
