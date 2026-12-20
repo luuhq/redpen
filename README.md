@@ -8,9 +8,12 @@ Everything is shipped as a single Go binary: the REST API, the Streamable HTTP M
 
 - Browse `jj` logs with revset filtering, `change_id`, `commit_id`, bookmarks, and the working-copy `@` indicator.
 - View unified or split diffs for any commit, with syntax highlighting.
+- Edit or set a commit's title directly from the commit header while preserving its description body.
+- Set or remove bookmarks on a commit from the commit header and push named bookmarks to a Git remote.
 - Leave inline comments on lines, ranges, files, or whole commits.
 - Comments are anchored to both `change_id` and `commit_id`, so they survive amends and rebases.
 - Threaded replies with `unresolved` / `resolved` state and live updates over Server-Sent Events.
+- Manage registered repositories: add, edit display name/path/default revset, and remove them. Removing a repository deletes its Redpen threads/comments but never touches files or `jj` history on disk.
 - MCP tools so agents can list repositories and unresolved comments, reply, and resolve threads.
 - SQLite persistence (pure Go, WAL mode, no CGO) with both Streamable HTTP and stdio MCP transports.
 - Read-only `jj` access: browsing never snapshots or locks the working copy.
@@ -24,7 +27,7 @@ make install
 redpen serve
 ```
 
-Open <http://127.0.0.1:9991>. Register a repository by entering the absolute path of a local `jj` repository in the **Add Repo** dialog, then start reviewing.
+Open <http://127.0.0.1:9991>. Register a repository by entering the absolute path of a local `jj` repository in the **Add Repo** dialog, then start reviewing. Use the pencil and trash actions in the repository dropdown to edit or remove a registered repository.
 
 `make install` builds the Vue frontend (`npm install && npm run build` in `web/`) and runs `go install ./cmd/redpen`, installing `redpen` into `$GOBIN` or `$(go env GOPATH)/bin` (for example, `~/go/bin/redpen`). Make sure that directory is on your `PATH`. If you prefer a local `./bin/redpen` binary instead, run `make build` and execute `./bin/redpen serve`.
 

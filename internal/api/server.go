@@ -65,6 +65,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/repos/{repoId}/bookmarks", s.handleSetBookmark)
 	mux.HandleFunc("DELETE /api/v1/repos/{repoId}/bookmarks/{name}", s.handleDeleteBookmark)
 	mux.HandleFunc("POST /api/v1/repos/{repoId}/squash", s.handleSquash)
+	mux.HandleFunc("POST /api/v1/repos/{repoId}/describe", s.handleDescribeCommit)
 	mux.HandleFunc("POST /api/v1/repos/{repoId}/git/fetch", s.handleGitFetch)
 	mux.HandleFunc("POST /api/v1/repos/{repoId}/git/pull", s.handleGitPull)
 	mux.HandleFunc("POST /api/v1/repos/{repoId}/git/push", s.handleGitPush)

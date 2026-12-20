@@ -125,6 +125,7 @@ async function handleEvent(event: SSEEvent): Promise<void> {
 
   if (event.type === 'repo_updated') {
     const previousActiveId = repos.activeRepoId.value
+    const previousRepo = repos.activeRepo.value
     await repos.loadRepos()
     const repoId = repos.activeRepoId.value
     if (repoId !== previousActiveId) {
@@ -137,6 +138,24 @@ async function handleEvent(event: SSEEvent): Promise<void> {
       threads.resetThreads()
       return
     }
+
+    const pathChanged = Boolean(previousRepo && previousRepo.path !== repo.path)
+    const revsetChanged = Boolean(
+      previousRepo && previousRepo.default_revset !== repo.default_revset,
+    )
+    if (pathChanged || revsetChanged) {
+      commits.resetCommitView()
+      threads.resetThreads()
+      await Promise.all([
+        commits.loadCommits(repoId, { revset: repo.default_revset || '' }),
+        threads.loadUnresolvedThreads(repoId),
+      ])
+      if (commits.commits.value.length > 0) {
+        await commits.selectCommit(repoId, commits.commits.value[0].commit_id)
+      }
+      return
+    }
+
     if (!event.repo_id || event.repo_id === repoId) {
       await commits.loadCommits(repoId, {
         revset: commits.revset.value.trim() ? commits.revset.value : repo.default_revset || '',

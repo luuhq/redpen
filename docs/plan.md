@@ -291,8 +291,8 @@ All responses use `Content-Type: application/json`. Errors return `{ "error": "h
 |--------|------|-------------|
 | `GET` | `/api/v1/repos` | List all registered repos with `unresolved_count` and `exists` (bool) |
 | `POST` | `/api/v1/repos` | Register repo `{ "path": "/abs/path", "name": "optional", "default_revset": "" }`. Validates `.jj` repo via `jj root`. |
-| `PATCH` | `/api/v1/repos/{repoId}` | Update `name` or `default_revset`. |
-| `DELETE` | `/api/v1/repos/{repoId}` | Unregister repo (cascades threads/comments). |
+| `PATCH` | `/api/v1/repos/{repoId}` | Update `name`, `path` (revalidated via `jj`), or `default_revset`. |
+| `DELETE` | `/api/v1/repos/{repoId}` | Unregister repo (cascades threads/comments; leaves files and `jj` history untouched). |
 
 ### JJ Log & Commits
 | Method | Path | Description |
@@ -300,6 +300,10 @@ All responses use `Content-Type: application/json`. Errors return `{ "error": "h
 | `GET` | `/api/v1/repos/{repoId}/log` | Query params: `revset` (optional), `limit` (default `50`, max `500`). Returns `{ "commits": [...] }` where each commit includes `unresolved_count` (joined from SQLite by `change_id`). |
 | `GET` | `/api/v1/repos/{repoId}/commits/{commitId}` | Returns commit metadata + changed files summary + thread counts. |
 | `GET` | `/api/v1/repos/{repoId}/commits/{commitId}/diff` | Query params: `context` (default `3`), `file` (optional). Returns `{ "commit": ..., "files": DiffFile[] }`. |
+| `POST` | `/api/v1/repos/{repoId}/describe` | Set a commit title or full description: `{ "revision", "title" }` (preserves body) or `{ "revision", "description" }`. Broadcasts SSE `repo_updated`. |
+| `POST` | `/api/v1/repos/{repoId}/bookmarks` | Set/create a bookmark on a revision: `{ "name", "revision", "allow_backwards" }`. Broadcasts SSE `repo_updated`. |
+| `DELETE` | `/api/v1/repos/{repoId}/bookmarks/{name}` | Delete a local bookmark. Broadcasts SSE `repo_updated`. |
+| `POST` | `/api/v1/repos/{repoId}/git/push` | Push a named bookmark: `{ "bookmark", "remote" }`. Rejects change-ID-only pushes to avoid generated `push-*` bookmarks. |
 
 ### Comment Threads & Replies
 | Method | Path | Description |
@@ -411,6 +415,7 @@ Marks a comment thread as resolved (or reopens it if `resolved: false`).
 1. **Top Bar**:
    - App title (`Redpen`) + Repository dropdown switcher (shows repo name + unresolved count badge).
    - `+ Add Repo` button -> opens modal to input absolute server path (e.g., `/home/user/repos/myproj`) and optional display name.
+   - Per-repository edit/remove actions in the repository dropdown: edit opens the same modal prefilled with path, name, and default revset; remove opens a confirmation dialog warning that Redpen threads/comments are deleted while files and `jj` history are untouched.
    - `Unresolved (N)` button -> toggles the Unresolved Comments Drawer.
    - Refresh button (re-fetches `jj log` and current diff).
 2. **Left Sidebar — Commit Log (`CommitList.vue`)**:
@@ -424,7 +429,7 @@ Marks a comment thread as resolved (or reopens it if `resolved: false`).
      - Relative author timestamp
    - Keyboard navigation: `j`/`k` (or up/down) to move between commits when not typing in an input.
 3. **Main Pane — Commit Diff & Inline Review (`CommitHeader.vue` + `DiffViewer.vue`)**:
-   - **Commit Header**: Full description, full `change_id` & `commit_id` (click-to-copy), author/date, clickable parent commit links, "Comment on commit" button, and compact file-change summary list (click to scroll to file).
+   - **Commit Header**: Full description, full `change_id` & `commit_id` (click-to-copy), author/date, clickable parent commit links, inline **Edit title** / **Set title** action (preserves the description body), **Bookmark / Push** panel (set/remove bookmarks and push named bookmarks), "Comment on commit" button, and compact file-change summary list (click to scroll to file).
    - **Diff Controls**: Toggle `Unified` / `Split` view, toggle `Show resolved comments`, collapse/expand all files.
    - **File Cards (`DiffFileCard.vue`)**:
      - Sticky file header with status badge (`A`, `M`, `D`, `R`), file path, `+add / -del` counts, and "Comment on file" button.

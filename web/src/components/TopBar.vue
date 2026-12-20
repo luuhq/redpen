@@ -2,6 +2,7 @@
 import { onMounted, onUnmounted, ref } from 'vue'
 import { useEvents } from '../composables/useEvents'
 import { useRepos } from '../composables/useRepos'
+import type { Repository } from '../types'
 
 defineProps<{
   unresolvedCount: number
@@ -12,6 +13,8 @@ defineProps<{
 const emit = defineEmits<{
   'toggle-drawer': []
   'open-add-repo': []
+  'edit-repo': [repo: Repository]
+  'remove-repo': [repo: Repository]
   refresh: []
 }>()
 
@@ -28,6 +31,16 @@ function toggleDropdown(): void {
 function chooseRepo(id: string): void {
   selectRepo(id)
   dropdownOpen.value = false
+}
+
+function editRepo(repo: Repository): void {
+  dropdownOpen.value = false
+  emit('edit-repo', repo)
+}
+
+function removeRepo(repo: Repository): void {
+  dropdownOpen.value = false
+  emit('remove-repo', repo)
 }
 
 function onDocumentClick(event: MouseEvent): void {
@@ -124,53 +137,85 @@ onUnmounted(() => {
           No repositories registered yet.
         </div>
         <div v-else class="max-h-80 overflow-y-auto py-1">
-          <button
+          <div
             v-for="repo in repos"
             :key="repo.id"
-            type="button"
-            role="option"
-            :aria-selected="repo.id === activeRepoId"
-            class="flex w-full items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-zinc-800/80"
+            class="flex items-center gap-0.5 px-1.5 transition-colors hover:bg-zinc-800/80"
             :class="repo.id === activeRepoId ? 'bg-zinc-800/60' : ''"
-            @click="chooseRepo(repo.id)"
           >
-            <span class="min-w-0 flex-1">
-              <span class="flex items-center gap-1.5">
-                <span class="truncate font-mono text-xs font-medium text-zinc-100">
-                  {{ repo.name }}
+            <button
+              type="button"
+              role="option"
+              :aria-selected="repo.id === activeRepoId"
+              class="flex min-w-0 flex-1 items-center gap-2 rounded px-1.5 py-2 text-left"
+              @click="chooseRepo(repo.id)"
+            >
+              <span class="min-w-0 flex-1">
+                <span class="flex items-center gap-1.5">
+                  <span class="truncate font-mono text-xs font-medium text-zinc-100">
+                    {{ repo.name }}
+                  </span>
+                  <span
+                    v-if="!repo.exists"
+                    class="rounded bg-amber-500/15 px-1 py-0.5 text-[10px] font-medium text-amber-300"
+                    title="Path missing on server"
+                  >
+                    missing
+                  </span>
                 </span>
-                <span
-                  v-if="!repo.exists"
-                  class="rounded bg-amber-500/15 px-1 py-0.5 text-[10px] font-medium text-amber-300"
-                  title="Path missing on server"
-                >
-                  missing
+                <span class="mt-0.5 block truncate text-[11px] text-zinc-500" :title="repo.path">
+                  {{ repo.path }}
                 </span>
               </span>
-              <span class="mt-0.5 block truncate text-[11px] text-zinc-500" :title="repo.path">
-                {{ repo.path }}
+              <span
+                v-if="repo.unresolved_count > 0"
+                class="inline-flex shrink-0 items-center rounded-full bg-rose-500/20 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-rose-300 ring-1 ring-inset ring-rose-500/40"
+              >
+                {{ repo.unresolved_count }}
               </span>
-            </span>
-            <span
-              v-if="repo.unresolved_count > 0"
-              class="inline-flex shrink-0 items-center rounded-full bg-rose-500/20 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-rose-300 ring-1 ring-inset ring-rose-500/40"
+              <svg
+                v-if="repo.id === activeRepoId"
+                class="h-4 w-4 shrink-0 text-red-400"
+                viewBox="0 0 20 20"
+                fill="currentColor"
+                aria-hidden="true"
+              >
+                <path
+                  fill-rule="evenodd"
+                  d="M16.704 5.29a1 1 0 010 1.42l-7.5 7.5a1 1 0 01-1.42 0l-3.5-3.5a1 1 0 111.42-1.42l2.79 2.79 6.79-6.79a1 1 0 011.42 0z"
+                  clip-rule="evenodd"
+                />
+              </svg>
+            </button>
+            <button
+              type="button"
+              class="shrink-0 rounded p-1.5 text-zinc-500 transition-colors hover:bg-zinc-700 hover:text-zinc-100"
+              title="Edit repository"
+              :aria-label="`Edit repository ${repo.name}`"
+              @click.stop="editRepo(repo)"
             >
-              {{ repo.unresolved_count }}
-            </span>
-            <svg
-              v-if="repo.id === activeRepoId"
-              class="h-4 w-4 shrink-0 text-red-400"
-              viewBox="0 0 20 20"
-              fill="currentColor"
-              aria-hidden="true"
+              <svg class="h-3.5 w-3.5" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+                <path
+                  d="M13.586 3.586a2 2 0 112.828 2.828l-.793.793-2.828-2.828.793-.793zM11.379 5.793L3 14.172V17h2.828l8.38-8.379-2.83-2.828z"
+                />
+              </svg>
+            </button>
+            <button
+              type="button"
+              class="shrink-0 rounded p-1.5 text-zinc-500 transition-colors hover:bg-rose-500/15 hover:text-rose-300"
+              title="Remove repository"
+              :aria-label="`Remove repository ${repo.name}`"
+              @click.stop="removeRepo(repo)"
             >
-              <path
-                fill-rule="evenodd"
-                d="M16.704 5.29a1 1 0 010 1.42l-7.5 7.5a1 1 0 01-1.42 0l-3.5-3.5a1 1 0 111.42-1.42l2.79 2.79 6.79-6.79a1 1 0 011.42 0z"
-                clip-rule="evenodd"
-              />
-            </svg>
-          </button>
+              <svg class="h-3.5 w-3.5" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+                <path
+                  fill-rule="evenodd"
+                  d="M8.75 1A2.75 2.75 0 006 3.75v.443c-.795.077-1.584.176-2.365.298a.75.75 0 10.23 1.482l.149-.022.841 10.518A2.75 2.75 0 007.596 19h4.807a2.75 2.75 0 002.742-2.53l.841-10.52.149.023a.75.75 0 00.23-1.482A41.03 41.03 0 0014 4.193V3.75A2.75 2.75 0 0011.25 1h-2.5zM10 4c.84 0 1.673.025 2.5.075V3.75c0-.69-.56-1.25-1.25-1.25h-2.5c-.69 0-1.25.56-1.25 1.25v.325C8.327 4.025 9.16 4 10 4zM8.58 7.72a.75.75 0 00-1.5.06l.3 7.5a.75.75 0 101.5-.06l-.3-7.5zm4.34.06a.75.75 0 10-1.5-.06l-.3 7.5a.75.75 0 101.5.06l.3-7.5z"
+                  clip-rule="evenodd"
+                />
+              </svg>
+            </button>
+          </div>
         </div>
       </div>
     </div>

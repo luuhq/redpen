@@ -438,6 +438,47 @@ func (c *Client) Squash(ctx context.Context, repoPath, revision, into, message s
 	return c.runWrite(ctx, repoPath, writeTimeout, args...)
 }
 
+// Describe sets the full commit description for revision without opening an
+// interactive editor.
+func (c *Client) Describe(ctx context.Context, repoPath, revision, description string) (string, error) {
+	if err := validateRevisionArg("revision", revision); err != nil {
+		return "", err
+	}
+	return c.runWrite(ctx, repoPath, writeTimeout, "describe", "-r", revision, "-m", description)
+}
+
+// SetCommitTitle updates the first line of a commit's description while
+// preserving the remaining body text. The title must be a single non-empty line.
+func (c *Client) SetCommitTitle(ctx context.Context, repoPath, revision, title string) (string, error) {
+	if err := validateRevisionArg("revision", revision); err != nil {
+		return "", err
+	}
+	title = strings.TrimSpace(title)
+	if title == "" {
+		return "", fmt.Errorf("commit title must not be empty")
+	}
+	if strings.ContainsAny(title, "\r\n") {
+		return "", fmt.Errorf("commit title must be a single line")
+	}
+
+	commits, err := c.log(ctx, repoPath, revision, 1)
+	if err != nil {
+		return "", err
+	}
+	if len(commits) == 0 {
+		return "", fmt.Errorf("commit %q not found", revision)
+	}
+	return c.Describe(ctx, repoPath, revision, replaceDescriptionTitle(commits[0].Description, title))
+}
+
+func replaceDescriptionTitle(description, title string) string {
+	lineEnd := strings.IndexByte(description, '\n')
+	if lineEnd < 0 {
+		return title
+	}
+	return title + "\n" + description[lineEnd+1:]
+}
+
 // GitFetch fetches from the given remote (or jj's default remotes when empty).
 func (c *Client) GitFetch(ctx context.Context, repoPath, remote string) (string, error) {
 	if err := validateOptionalArg("remote", remote); err != nil {
@@ -482,36 +523,34 @@ func isMissingTrunkError(err error) bool {
 		(strings.Contains(msg, "trunk") && strings.Contains(msg, "doesn't exist"))
 }
 
-// GitPush pushes a bookmark or change to the remote. On jj 0.48, --bookmark
+// GitPush pushes a named bookmark to the remote. On jj 0.48, --bookmark
 // automatically tracks new remote bookmarks and --allow-new does not exist, so
 // allowNew is accepted for API compatibility without passing an unsupported
-// flag.
+// flag. Pushing by change ID is intentionally rejected because jj's --change
+// creates persistent generated push-<change> bookmarks.
 func (c *Client) GitPush(ctx context.Context, repoPath, bookmark, changeID, remote string, allowNew bool) (string, error) {
 	if err := validateOptionalArg("remote", remote); err != nil {
 		return "", err
-	}
-	if bookmark != "" {
-		if err := validateBookmarkName(bookmark); err != nil {
-			return "", err
-		}
 	}
 	if changeID != "" {
 		if err := validateRevisionArg("change_id", changeID); err != nil {
 			return "", err
 		}
 	}
+	if strings.TrimSpace(bookmark) == "" {
+		return "", fmt.Errorf("bookmark is required to push a commit; set a bookmark first")
+	}
+	if err := validateBookmarkName(bookmark); err != nil {
+		return "", err
+	}
 
 	args := []string{"git", "push"}
 	if remote != "" {
 		args = append(args, "--remote", remote)
 	}
-	if bookmark != "" {
-		args = append(args, "--bookmark", bookmark)
-	} else if changeID != "" {
-		args = append(args, "--change", changeID)
-	}
-	// jj 0.48 has no --allow-new flag; --bookmark/--change auto-track new
-	// bookmarks. Keep allowNew for callers/API compatibility.
+	args = append(args, "--bookmark", bookmark)
+	// jj 0.48 has no --allow-new flag; --bookmark auto-tracks new bookmarks.
+	// Keep allowNew for callers/API compatibility.
 	_ = allowNew
 	return c.runWrite(ctx, repoPath, networkTimeout, args...)
 }

@@ -179,20 +179,37 @@ func TestRepositoryCRUDAndNormalization(t *testing.T) {
 		t.Fatalf("GetRepo(missing) error = %v, want ErrRepoNotFound", err)
 	}
 
-	updated, err := store.UpdateRepo(ctx, repo.ID, "alpha", "ancestors(@, 5)")
+	movedPath := mustMkdir(t, filepath.Join(root, "project-moved"))
+	updated, err := store.UpdateRepo(ctx, repo.ID, "alpha", movedPath, "ancestors(@, 5)")
 	if err != nil {
 		t.Fatalf("UpdateRepo: %v", err)
 	}
 	if updated.Name != "alpha" || updated.DefaultRevset != "ancestors(@, 5)" {
 		t.Errorf("UpdateRepo got name=%q revset=%q", updated.Name, updated.DefaultRevset)
 	}
+	wantMovedPath, err := normalizePath(movedPath)
+	if err != nil {
+		t.Fatalf("normalizePath(moved): %v", err)
+	}
+	if updated.Path != wantMovedPath {
+		t.Errorf("UpdateRepo path = %q, want %q", updated.Path, wantMovedPath)
+	}
 	if updated.UpdatedAt == "" {
 		t.Error("UpdateRepo did not set updated_at")
 	}
-	if _, err := store.UpdateRepo(ctx, repo.ID, "", ""); err == nil {
+	if _, err := store.UpdateRepo(ctx, repo.ID, "", movedPath, ""); err == nil {
 		t.Error("UpdateRepo with empty name succeeded, want error")
 	}
-	if _, err := store.UpdateRepo(ctx, "missing", "x", ""); !errors.Is(err, ErrRepoNotFound) {
+	if _, err := store.UpdateRepo(ctx, repo.ID, "alpha", "", ""); err == nil {
+		t.Error("UpdateRepo with empty path succeeded, want error")
+	}
+	if _, err := store.UpdateRepo(ctx, repo.ID, "alpha", betaPath, ""); err == nil {
+		t.Error("UpdateRepo with duplicate path succeeded, want error")
+	}
+	if _, err := store.UpdateRepo(ctx, repo.ID, "beta", movedPath, ""); err == nil {
+		t.Error("UpdateRepo with duplicate name succeeded, want error")
+	}
+	if _, err := store.UpdateRepo(ctx, "missing", "x", movedPath, ""); !errors.Is(err, ErrRepoNotFound) {
 		t.Fatalf("UpdateRepo(missing) error = %v, want ErrRepoNotFound", err)
 	}
 

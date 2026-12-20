@@ -7,13 +7,17 @@ import type {
   CommitInfoResponse,
   CreateRepoInput,
   CreateThreadInput,
+  DescribeCommitInput,
   DiffQuery,
   FileSummary,
+  GitPushInput,
+  GitRemoteInput,
   ListThreadsQuery,
   LogQuery,
   LogResponse,
   RepoListResponse,
   Repository,
+  SetBookmarkInput,
   SSEEvent,
   SSEEventType,
   ThreadListResponse,
@@ -165,6 +169,68 @@ export async function fetchCommitFiles(
   return info.files ?? []
 }
 
+export async function describeCommit(
+  repoId: string,
+  input: DescribeCommitInput,
+): Promise<{ output: string }> {
+  return request<{ output: string }>(`/repos/${encodeURIComponent(repoId)}/describe`, {
+    method: 'POST',
+    body: jsonBody(input),
+  })
+}
+
+// --- JJ bookmarks & Git operations ---
+
+export async function setBookmark(
+  repoId: string,
+  input: SetBookmarkInput,
+): Promise<{ output: string }> {
+  return request<{ output: string }>(`/repos/${encodeURIComponent(repoId)}/bookmarks`, {
+    method: 'POST',
+    body: jsonBody(input),
+  })
+}
+
+export async function deleteBookmark(
+  repoId: string,
+  name: string,
+): Promise<{ output: string }> {
+  return request<{ output: string }>(
+    `/repos/${encodeURIComponent(repoId)}/bookmarks/${encodeURIComponent(name)}`,
+    { method: 'DELETE' },
+  )
+}
+
+export async function gitPush(
+  repoId: string,
+  input: GitPushInput,
+): Promise<{ output: string }> {
+  return request<{ output: string }>(`/repos/${encodeURIComponent(repoId)}/git/push`, {
+    method: 'POST',
+    body: jsonBody(input),
+  })
+}
+
+export async function gitFetch(
+  repoId: string,
+  input: GitRemoteInput = {},
+): Promise<{ output: string }> {
+  return request<{ output: string }>(`/repos/${encodeURIComponent(repoId)}/git/fetch`, {
+    method: 'POST',
+    body: jsonBody(input),
+  })
+}
+
+export async function gitPull(
+  repoId: string,
+  input: GitRemoteInput = {},
+): Promise<{ output: string }> {
+  return request<{ output: string }>(`/repos/${encodeURIComponent(repoId)}/git/pull`, {
+    method: 'POST',
+    body: jsonBody(input),
+  })
+}
+
 // --- Comment threads & replies ---
 
 export async function fetchThreads(
@@ -304,6 +370,12 @@ export const api = {
   fetchCommit,
   fetchDiff,
   fetchCommitFiles,
+  describeCommit,
+  setBookmark,
+  deleteBookmark,
+  gitPush,
+  gitFetch,
+  gitPull,
   fetchThreads,
   createThread,
   addReply,

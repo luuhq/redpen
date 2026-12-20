@@ -213,6 +213,47 @@ func (s *Server) handleSquash(w http.ResponseWriter, r *http.Request) {
 	s.writeJJWriteResult(w, repo.ID, output)
 }
 
+type describeRequest struct {
+	Revision    string  `json:"revision"`
+	Title       *string `json:"title"`
+	Description *string `json:"description"`
+}
+
+func (s *Server) handleDescribeCommit(w http.ResponseWriter, r *http.Request) {
+	repo, ok := s.lookupRepo(w, r)
+	if !ok {
+		return
+	}
+	var req describeRequest
+	if err := decodeJSON(r, &req); err != nil {
+		mapError(w, err)
+		return
+	}
+	if req.Title == nil && req.Description == nil {
+		writeError(w, http.StatusBadRequest, "title or description is required")
+		return
+	}
+	if req.Title != nil && req.Description != nil {
+		writeError(w, http.StatusBadRequest, "provide either title or description, not both")
+		return
+	}
+
+	var (
+		output string
+		err    error
+	)
+	if req.Title != nil {
+		output, err = s.jjClient.SetCommitTitle(r.Context(), repo.Path, req.Revision, *req.Title)
+	} else {
+		output, err = s.jjClient.Describe(r.Context(), repo.Path, req.Revision, *req.Description)
+	}
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.writeJJWriteResult(w, repo.ID, output)
+}
+
 type gitRemoteRequest struct {
 	Remote string `json:"remote"`
 }

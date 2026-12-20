@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -359,6 +360,113 @@ func TestRepoCRUDAndValidation(t *testing.T) {
 	}
 }
 
+func TestRepoUpdatePathDeleteCascadeAndEvents(t *testing.T) {
+	env := setupTestEnv(t)
+	repo := env.registerRepo("test-repo", "all()")
+	thread := mustCreateThreadHTTP(t, env, repo.ID, env.modified.ChangeID, env.modified.CommitID)
+
+	movedDir := t.TempDir()
+	runJJ(t, env.jjBinPath, "", "git", "init", movedDir)
+	canonicalMoved, err := filepath.EvalSymlinks(movedDir)
+	if err != nil {
+		canonicalMoved = movedDir
+	}
+
+	eventCh, cancel := startSSE(t, env.server.URL)
+	defer cancel()
+
+	// Update name, default revset, and path through PATCH.
+	resp := env.request(http.MethodPatch, "/api/v1/repos/"+repo.ID, map[string]any{
+		"name":           "moved-repo",
+		"path":           movedDir,
+		"default_revset": "heads(all())",
+	})
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		t.Fatalf("patch repo path status = %d, want 200; body: %s", resp.StatusCode, body)
+	}
+	updated := decodeResponse[repoResponse](t, resp)
+	if updated.Name != "moved-repo" || updated.Path != canonicalMoved || updated.DefaultRevset != "heads(all())" {
+		t.Fatalf("updated repo = %+v, want name=moved-repo path=%s revset=heads(all())", updated, canonicalMoved)
+	}
+	if !updated.Exists {
+		t.Error("updated repo exists = false, want true")
+	}
+	evt := waitSSEEvent(t, eventCh, "repo_updated")
+	if evt.RepoID != repo.ID {
+		t.Fatalf("update SSE event = %+v, want repo %s", evt, repo.ID)
+	}
+
+	// Existing threads survive a path edit.
+	resp = env.request(http.MethodGet, "/api/v1/repos/"+repo.ID+"/threads?status=all", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("list threads after path update status = %d, want 200", resp.StatusCode)
+	}
+	listed := decodeResponse[struct {
+		Threads []db.ThreadWithComments `json:"threads"`
+	}](t, resp)
+	if len(listed.Threads) != 1 || listed.Threads[0].ID != thread.ID {
+		t.Fatalf("threads after path update = %+v, want thread %s", listed.Threads, thread.ID)
+	}
+
+	// Invalid and empty paths are rejected without changing the repo.
+	resp = env.request(http.MethodPatch, "/api/v1/repos/"+repo.ID, map[string]any{"path": t.TempDir()})
+	expectError(t, resp, http.StatusBadRequest)
+	resp = env.request(http.MethodPatch, "/api/v1/repos/"+repo.ID, map[string]any{"path": "  "})
+	expectError(t, resp, http.StatusBadRequest)
+
+	// Duplicate path conflict returns 409.
+	other := env.registerRepo("other-repo", "")
+	createEvt := waitSSEEvent(t, eventCh, "repo_updated")
+	if createEvt.RepoID != other.ID {
+		t.Fatalf("create SSE event = %+v, want repo %s", createEvt, other.ID)
+	}
+	resp = env.request(http.MethodPatch, "/api/v1/repos/"+repo.ID, map[string]any{"path": env.repoDir})
+	expectError(t, resp, http.StatusConflict)
+	// Duplicate name conflict returns 409.
+	resp = env.request(http.MethodPatch, "/api/v1/repos/"+repo.ID, map[string]any{"name": "other-repo"})
+	expectError(t, resp, http.StatusConflict)
+
+	if _, err := env.store.GetThread(context.Background(), thread.ID); err != nil {
+		t.Fatalf("thread disappeared after failed edits: %v", err)
+	}
+
+	// Delete unregisters the repo, cascades threads, emits SSE, and leaves disk untouched.
+	resp = env.request(http.MethodDelete, "/api/v1/repos/"+repo.ID, nil)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("delete repo status = %d, want 204", resp.StatusCode)
+	}
+	evt = waitSSEEvent(t, eventCh, "repo_updated")
+	if evt.RepoID != repo.ID {
+		t.Fatalf("delete SSE event = %+v, want repo %s", evt, repo.ID)
+	}
+	if _, err := env.store.GetThread(context.Background(), thread.ID); !errors.Is(err, db.ErrThreadNotFound) {
+		t.Fatalf("GetThread after repo delete error = %v, want ErrThreadNotFound", err)
+	}
+	if info, err := os.Stat(canonicalMoved); err != nil || !info.IsDir() {
+		t.Fatalf("repository directory was modified by delete: info=%v err=%v", info, err)
+	}
+}
+
+func mustCreateThreadHTTP(t *testing.T, env *testEnv, repoID, changeID, commitID string) db.ThreadWithComments {
+	t.Helper()
+	resp := env.request(http.MethodPost, "/api/v1/repos/"+repoID+"/threads", map[string]any{
+		"change_id": changeID,
+		"commit_id": commitID,
+		"file_path": "a.txt",
+		"side":      "new",
+		"body":      "keep me across repo edits",
+	})
+	if resp.StatusCode != http.StatusCreated {
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		t.Fatalf("create thread status = %d; body: %s", resp.StatusCode, body)
+	}
+	return decodeResponse[db.ThreadWithComments](t, resp)
+}
+
 func TestLogCommitAndDiff(t *testing.T) {
 	env := setupTestEnv(t)
 	repo := env.registerRepo("test-repo", "all()")
@@ -625,6 +733,82 @@ func TestSquashEndpoint(t *testing.T) {
 	expectError(t, resp, http.StatusBadRequest)
 }
 
+func TestDescribeEndpoint(t *testing.T) {
+	env := setupTestEnv(t)
+	repo := env.registerRepo("test-repo", "all()")
+	runJJ(t, env.jjBinPath, env.repoDir, "describe", "-r", env.modified.ChangeID, "-m", "old title\n\nimportant body")
+
+	eventCh, cancel := startSSE(t, env.server.URL)
+	defer cancel()
+
+	resp := env.request(http.MethodPost, "/api/v1/repos/"+repo.ID+"/describe", map[string]any{
+		"revision": env.modified.ChangeID,
+		"title":    "new title",
+	})
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		t.Fatalf("describe status = %d, want 200; body: %s", resp.StatusCode, body)
+	}
+	decodeResponse[jjWriteResponse](t, resp)
+	evt := waitSSEEvent(t, eventCh, "repo_updated")
+	if evt.RepoID != repo.ID {
+		t.Fatalf("describe SSE event = %+v, want repo %s", evt, repo.ID)
+	}
+
+	commits, err := env.jjClient.Log(context.Background(), env.repoDir, env.modified.ChangeID, 1)
+	if err != nil || len(commits) != 1 {
+		t.Fatalf("Log after describe: %v (len=%d)", err, len(commits))
+	}
+	if !strings.Contains(commits[0].Description, "new title") ||
+		!strings.Contains(commits[0].Description, "important body") ||
+		strings.Contains(commits[0].Description, "old title") {
+		t.Fatalf("description after title edit = %q", commits[0].Description)
+	}
+
+	// Full description update.
+	resp = env.request(http.MethodPost, "/api/v1/repos/"+repo.ID+"/describe", map[string]any{
+		"revision":    env.initial.ChangeID,
+		"description": "replaced description",
+	})
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		t.Fatalf("describe full status = %d, want 200; body: %s", resp.StatusCode, body)
+	}
+	decodeResponse[jjWriteResponse](t, resp)
+	waitSSEEvent(t, eventCh, "repo_updated")
+	initial, err := env.jjClient.Log(context.Background(), env.repoDir, env.initial.ChangeID, 1)
+	if err != nil || len(initial) != 1 {
+		t.Fatalf("Log initial after describe: %v (len=%d)", err, len(initial))
+	}
+	if !strings.Contains(initial[0].Description, "replaced description") {
+		t.Fatalf("initial description = %q", initial[0].Description)
+	}
+
+	// Validation errors.
+	resp = env.request(http.MethodPost, "/api/v1/repos/"+repo.ID+"/describe", map[string]any{
+		"revision": env.modified.ChangeID,
+	})
+	expectError(t, resp, http.StatusBadRequest)
+	resp = env.request(http.MethodPost, "/api/v1/repos/"+repo.ID+"/describe", map[string]any{
+		"revision":    env.modified.ChangeID,
+		"title":       "x",
+		"description": "y",
+	})
+	expectError(t, resp, http.StatusBadRequest)
+	resp = env.request(http.MethodPost, "/api/v1/repos/"+repo.ID+"/describe", map[string]any{
+		"revision": env.modified.ChangeID,
+		"title":    "  ",
+	})
+	expectError(t, resp, http.StatusBadRequest)
+	resp = env.request(http.MethodPost, "/api/v1/repos/"+repo.ID+"/describe", map[string]any{
+		"revision": "-bad",
+		"title":    "x",
+	})
+	expectError(t, resp, http.StatusBadRequest)
+}
+
 func TestGitEndpoints(t *testing.T) {
 	env := setupTestEnv(t)
 	repo := env.registerRepo("test-repo", "all()")
@@ -636,8 +820,24 @@ func TestGitEndpoints(t *testing.T) {
 	runJJ(t, env.jjBinPath, env.repoDir, "git", "remote", "add", "origin", bare)
 	runJJ(t, env.jjBinPath, env.repoDir, "bookmark", "set", "main", "-r", env.initial.ChangeID)
 
-	// POST /git/push
+	// Pushing by change_id alone is rejected instead of creating push-* bookmarks.
 	resp := env.request(http.MethodPost, "/api/v1/repos/"+repo.ID+"/git/push", map[string]any{
+		"change_id": env.modified.ChangeID,
+		"remote":    "origin",
+	})
+	expectError(t, resp, http.StatusBadRequest)
+	modifiedAfterRejectedPush, err := env.jjClient.Log(context.Background(), env.repoDir, env.modified.ChangeID, 1)
+	if err != nil || len(modifiedAfterRejectedPush) != 1 {
+		t.Fatalf("Log modified after rejected push: %v (len=%d)", err, len(modifiedAfterRejectedPush))
+	}
+	for _, name := range modifiedAfterRejectedPush[0].Bookmarks {
+		if strings.HasPrefix(name, "push-") {
+			t.Fatalf("rejected push created generated bookmark %q", name)
+		}
+	}
+
+	// POST /git/push
+	resp = env.request(http.MethodPost, "/api/v1/repos/"+repo.ID+"/git/push", map[string]any{
 		"bookmark":  "main",
 		"remote":    "origin",
 		"allow_new": true,

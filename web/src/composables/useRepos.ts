@@ -90,6 +90,10 @@ async function updateRepo(id: string, input: UpdateRepoInput): Promise<Repositor
   if (index >= 0) {
     const next = repos.value.slice()
     next[index] = updated
+    next.sort((a, b) => {
+      const byName = a.name.localeCompare(b.name, undefined, { sensitivity: 'base' })
+      return byName !== 0 ? byName : a.path.localeCompare(b.path)
+    })
     repos.value = next
   } else {
     await loadRepos()

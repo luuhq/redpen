@@ -82,6 +82,7 @@ func (s *Server) handleCreateRepo(w http.ResponseWriter, r *http.Request) {
 
 type updateRepoRequest struct {
 	Name          *string `json:"name"`
+	Path          *string `json:"path"`
 	DefaultRevset *string `json:"default_revset"`
 }
 
@@ -107,12 +108,26 @@ func (s *Server) handleUpdateRepo(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	path := existing.Path
+	if req.Path != nil {
+		trimmedPath := strings.TrimSpace(*req.Path)
+		if trimmedPath == "" {
+			writeError(w, http.StatusBadRequest, "path must not be empty")
+			return
+		}
+		root, err := s.jjClient.ValidateRepo(r.Context(), trimmedPath)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		path = root
+	}
 	defaultRevset := existing.DefaultRevset
 	if req.DefaultRevset != nil {
 		defaultRevset = strings.TrimSpace(*req.DefaultRevset)
 	}
 
-	repo, err := s.store.UpdateRepo(r.Context(), repoID, name, defaultRevset)
+	repo, err := s.store.UpdateRepo(r.Context(), repoID, name, path, defaultRevset)
 	if err != nil {
 		mapError(w, err)
 		return

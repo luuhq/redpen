@@ -1,9 +1,13 @@
 import { ref, watch } from 'vue'
 import {
+  deleteBookmark as apiDeleteBookmark,
+  describeCommit,
   fetchCommit,
   fetchDiff,
   fetchLog,
   getErrorMessage,
+  gitPush as apiGitPush,
+  setBookmark as apiSetBookmark,
 } from '../api/client'
 import type { Commit, DiffFile, FileSummary } from '../types'
 
@@ -180,6 +184,62 @@ async function refreshSelectedCommit(repoId: string): Promise<void> {
   await selectCommit(repoId, selectedCommitId.value)
 }
 
+async function refreshAfterRepoWrite(repoId: string, changeId?: string): Promise<void> {
+  await loadCommits(repoId)
+  if (changeId) {
+    await selectCommit(repoId, changeId)
+  }
+}
+
+async function setCommitBookmark(
+  repoId: string,
+  revision: string,
+  name: string,
+  changeId?: string,
+  allowBackwards = false,
+): Promise<void> {
+  await apiSetBookmark(repoId, {
+    name,
+    revision,
+    allow_backwards: allowBackwards,
+  })
+  await refreshAfterRepoWrite(repoId, changeId)
+}
+
+async function deleteCommitBookmark(
+  repoId: string,
+  name: string,
+  changeId?: string,
+): Promise<void> {
+  await apiDeleteBookmark(repoId, name)
+  await refreshAfterRepoWrite(repoId, changeId)
+}
+
+async function pushCommitBookmark(
+  repoId: string,
+  bookmark: string,
+  changeId?: string,
+  remote?: string,
+): Promise<string> {
+  const result = await apiGitPush(repoId, {
+    bookmark,
+    remote: remote || undefined,
+  })
+  await refreshAfterRepoWrite(repoId, changeId)
+  return result.output ?? ''
+}
+
+async function setCommitTitle(
+  repoId: string,
+  revision: string,
+  title: string,
+  changeId?: string,
+): Promise<void> {
+  await describeCommit(repoId, { revision, title })
+  await loadCommits(repoId)
+  await selectCommit(repoId, changeId || revision)
+}
+
 function resetCommitView(): void {
   logSequence++
   commitSequence++
@@ -223,6 +283,10 @@ export function useCommits() {
     loadCommitDiff,
     selectCommit,
     refreshSelectedCommit,
+    setCommitTitle,
+    setCommitBookmark,
+    deleteCommitBookmark,
+    pushCommitBookmark,
     resetCommitView,
   }
 }

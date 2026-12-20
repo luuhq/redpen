@@ -273,6 +273,69 @@ func TestSquashIntegration(t *testing.T) {
 	}
 }
 
+func TestDescribeIntegration(t *testing.T) {
+	ctx := testContext(t)
+	bin := jjBinary(t)
+	client := NewClient(bin)
+	dir := setupWriteRepo(t, bin)
+
+	writeTestFile(t, dir, "a.txt", "one\n")
+	runJJ(t, bin, dir, "describe", "-m", "Old title\n\nBody paragraph")
+	if _, err := client.SetCommitTitle(ctx, dir, "@", "  New title  "); err != nil {
+		t.Fatalf("SetCommitTitle: %v", err)
+	}
+	commits, err := client.Log(ctx, dir, "@", 1)
+	if err != nil || len(commits) != 1 {
+		t.Fatalf("Log(@) after SetCommitTitle: %v (len=%d)", err, len(commits))
+	}
+	desc := commits[0].Description
+	if !strings.Contains(desc, "New title") || strings.Contains(desc, "Old title") {
+		t.Errorf("description after SetCommitTitle = %q, want new title", desc)
+	}
+	if !strings.Contains(desc, "Body paragraph") {
+		t.Errorf("description body was not preserved: %q", desc)
+	}
+
+	// Setting a title on a commit with no description works.
+	runJJ(t, bin, dir, "new", "-m", "")
+	if _, err := client.SetCommitTitle(ctx, dir, "@", "Fresh title"); err != nil {
+		t.Fatalf("SetCommitTitle on empty description: %v", err)
+	}
+	commits, err = client.Log(ctx, dir, "@", 1)
+	if err != nil || len(commits) != 1 {
+		t.Fatalf("Log(@) after empty-title update: %v (len=%d)", err, len(commits))
+	}
+	if strings.TrimSpace(commits[0].Description) != "Fresh title" {
+		t.Errorf("description = %q, want Fresh title", commits[0].Description)
+	}
+
+	// Full description replacement still works.
+	if _, err := client.Describe(ctx, dir, "@", "Replaced title\n\nReplaced body"); err != nil {
+		t.Fatalf("Describe: %v", err)
+	}
+	commits, err = client.Log(ctx, dir, "@", 1)
+	if err != nil || len(commits) != 1 {
+		t.Fatalf("Log(@) after Describe: %v (len=%d)", err, len(commits))
+	}
+	if !strings.Contains(commits[0].Description, "Replaced title") ||
+		!strings.Contains(commits[0].Description, "Replaced body") {
+		t.Errorf("description after Describe = %q", commits[0].Description)
+	}
+
+	if _, err := client.SetCommitTitle(ctx, dir, "@", "   "); err == nil {
+		t.Error("SetCommitTitle accepted empty title")
+	}
+	if _, err := client.SetCommitTitle(ctx, dir, "@", "two\nlines"); err == nil {
+		t.Error("SetCommitTitle accepted multiline title")
+	}
+	if _, err := client.SetCommitTitle(ctx, dir, "-bad", "title"); err == nil {
+		t.Error("SetCommitTitle accepted revision starting with '-'")
+	}
+	if _, err := client.Describe(ctx, dir, "-bad", "message"); err == nil {
+		t.Error("Describe accepted revision starting with '-'")
+	}
+}
+
 func TestGitIntegration(t *testing.T) {
 	ctx := testContext(t)
 	bin := jjBinary(t)
@@ -289,6 +352,19 @@ func TestGitIntegration(t *testing.T) {
 		t.Fatalf("load first commit: %v (len=%d)", err, len(firstCommits))
 	}
 	first := firstCommits[0]
+	// Pushing by change ID must not create jj's generated push-* bookmark.
+	if _, err := client.GitPush(ctx, dir, "", first.ChangeID, "origin", true); err == nil {
+		t.Fatal("GitPush without a bookmark succeeded, want error")
+	}
+	afterRejectedPush, err := client.Log(ctx, dir, first.ChangeID, 1)
+	if err != nil || len(afterRejectedPush) != 1 {
+		t.Fatalf("Log after rejected push: %v (len=%d)", err, len(afterRejectedPush))
+	}
+	for _, name := range afterRejectedPush[0].Bookmarks {
+		if strings.HasPrefix(name, "push-") {
+			t.Fatalf("rejected push created generated bookmark %q", name)
+		}
+	}
 	if _, err := client.SetBookmark(ctx, dir, "main", first.ChangeID, false); err != nil {
 		t.Fatalf("SetBookmark(main): %v", err)
 	}

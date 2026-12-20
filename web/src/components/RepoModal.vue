@@ -1,17 +1,20 @@
 <script setup lang="ts">
-import { nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { getErrorMessage } from '../api/client'
 import { useRepos } from '../composables/useRepos'
+import type { Repository } from '../types'
 
 const props = defineProps<{
   open: boolean
+  repo?: Repository | null
 }>()
 
 const emit = defineEmits<{
   close: []
+  saved: [repo: Repository]
 }>()
 
-const { createRepo } = useRepos()
+const { createRepo, updateRepo } = useRepos()
 
 const path = ref('')
 const name = ref('')
@@ -19,6 +22,25 @@ const defaultRevset = ref('')
 const submitting = ref(false)
 const error = ref<string | null>(null)
 const pathInput = ref<HTMLInputElement | null>(null)
+
+const isEdit = computed(() => Boolean(props.repo))
+const title = computed(() =>
+  isEdit.value ? 'Edit Jujutsu Repository' : 'Add Jujutsu Repository',
+)
+const subtitle = computed(() =>
+  isEdit.value
+    ? 'Update the registered repository details. Editing the path revalidates the directory on the server; existing comments are preserved.'
+    : 'Register a repository that exists on the Redpen server. Redpen only reads history and never mutates the working copy.',
+)
+const submitLabel = computed(() =>
+  submitting.value
+    ? isEdit.value
+      ? 'Saving...'
+      : 'Validating...'
+    : isEdit.value
+      ? 'Save Changes'
+      : 'Add Repository',
+)
 
 function resetForm(): void {
   path.value = ''
@@ -45,15 +67,30 @@ async function handleSubmit(): Promise<void> {
     error.value = 'Enter an absolute server-side path, for example /home/luu/repos/myproj.'
     return
   }
+  const trimmedName = name.value.trim()
+  if (isEdit.value && !trimmedName) {
+    error.value = 'Display name is required.'
+    return
+  }
   submitting.value = true
   try {
-    await createRepo({
-      path: trimmedPath,
-      name: name.value.trim() || undefined,
-      default_revset: defaultRevset.value.trim(),
-    })
-    resetForm()
-    emit('close')
+    if (props.repo) {
+      const updated = await updateRepo(props.repo.id, {
+        path: trimmedPath,
+        name: trimmedName,
+        default_revset: defaultRevset.value.trim(),
+      })
+      resetForm()
+      emit('saved', updated)
+    } else {
+      const created = await createRepo({
+        path: trimmedPath,
+        name: trimmedName || undefined,
+        default_revset: defaultRevset.value.trim(),
+      })
+      resetForm()
+      emit('saved', created)
+    }
   } catch (err) {
     error.value = getErrorMessage(err)
   } finally {
@@ -68,13 +105,20 @@ function onGlobalKeydown(event: KeyboardEvent): void {
 }
 
 watch(
-  () => props.open,
-  (isOpen) => {
-    if (isOpen) {
+  () => [props.open, props.repo?.id ?? null] as const,
+  ([isOpen]) => {
+    if (!isOpen) return
+    if (props.repo) {
+      path.value = props.repo.path
+      name.value = props.repo.name
+      defaultRevset.value = props.repo.default_revset
       error.value = null
-      void nextTick(() => pathInput.value?.focus())
+    } else {
+      resetForm()
     }
+    void nextTick(() => pathInput.value?.focus())
   },
+  { immediate: true },
 )
 
 onMounted(() => {
@@ -105,15 +149,15 @@ onUnmounted(() => {
           class="w-full max-w-lg rounded-xl border border-zinc-700/80 bg-zinc-950 shadow-2xl shadow-black/60"
           role="dialog"
           aria-modal="true"
-          aria-labelledby="add-repo-title"
+          aria-labelledby="repo-modal-title"
         >
           <div class="flex items-start justify-between gap-3 border-b border-zinc-800 px-5 py-4">
             <div>
-              <h2 id="add-repo-title" class="text-base font-semibold text-zinc-100">
-                Add Jujutsu Repository
+              <h2 id="repo-modal-title" class="text-base font-semibold text-zinc-100">
+                {{ title }}
               </h2>
               <p class="mt-1 text-xs text-zinc-500">
-                Register a repository that exists on the Redpen server. Redpen only reads history and never mutates the working copy.
+                {{ subtitle }}
               </p>
             </div>
             <button
@@ -158,14 +202,18 @@ onUnmounted(() => {
             <div>
               <label for="repo-name" class="mb-1.5 block text-xs font-medium text-zinc-300">
                 Display name
-                <span class="font-normal text-zinc-500">(optional)</span>
+                <span v-if="isEdit" class="text-rose-400">*</span>
+                <span v-else class="font-normal text-zinc-500">(optional)</span>
               </label>
               <input
                 id="repo-name"
                 v-model="name"
                 type="text"
+                :required="isEdit"
                 autocomplete="off"
-                placeholder="Defaults to the repository directory name"
+                :placeholder="
+                  isEdit ? 'Repository display name' : 'Defaults to the repository directory name'
+                "
                 class="block w-full rounded-md border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-600 focus:border-red-500/70 focus:outline-none focus:ring-1 focus:ring-red-500/40"
                 :disabled="submitting"
               />
@@ -233,13 +281,9 @@ onUnmounted(() => {
                   aria-hidden="true"
                 >
                   <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4" />
-                  <path
-                    class="opacity-75"
-                    fill="currentColor"
-                    d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z"
-                  />
+                  <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z" />
                 </svg>
-                {{ submitting ? 'Validating...' : 'Add Repository' }}
+                {{ submitLabel }}
               </button>
             </div>
           </form>

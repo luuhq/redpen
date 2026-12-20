@@ -136,6 +136,7 @@ export interface CreateRepoInput {
 
 export interface UpdateRepoInput {
   name?: string
+  path?: string
   default_revset?: string
 }
 
@@ -181,6 +182,29 @@ export interface UpdateThreadInput {
 
 export interface UpdateCommentInput {
   body: string
+}
+
+export interface DescribeCommitInput {
+  revision: string
+  title?: string
+  description?: string
+}
+
+export interface SetBookmarkInput {
+  name: string
+  revision: string
+  allow_backwards?: boolean
+}
+
+export interface GitPushInput {
+  bookmark?: string
+  change_id?: string
+  remote?: string
+  allow_new?: boolean
+}
+
+export interface GitRemoteInput {
+  remote?: string
 }
 
 export type SSEEventType =

@@ -1,16 +1,17 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import AddRepoModal from './components/AddRepoModal.vue'
 import CommitHeader from './components/CommitHeader.vue'
 import CommitList from './components/CommitList.vue'
 import DiffViewer from './components/DiffViewer.vue'
+import RemoveRepoModal from './components/RemoveRepoModal.vue'
+import RepoModal from './components/RepoModal.vue'
 import TopBar from './components/TopBar.vue'
 import UnresolvedDrawer from './components/UnresolvedDrawer.vue'
 import { useCommits } from './composables/useCommits'
 import { useEvents } from './composables/useEvents'
 import { useRepos } from './composables/useRepos'
 import { useThreads } from './composables/useThreads'
-import type { ThreadWithComments } from './types'
+import type { Repository, ThreadWithComments } from './types'
 import { scrollToThread, threadAnchorId } from './utils/dom'
 
 const { repos, activeRepo, activeRepoId, loadRepos } = useRepos()
@@ -41,7 +42,9 @@ const {
 } = useThreads()
 const { startEvents, stopEvents } = useEvents()
 
-const addRepoOpen = ref(false)
+const repoModalOpen = ref(false)
+const editingRepo = ref<Repository | null>(null)
+const repoPendingDelete = ref<Repository | null>(null)
 const drawerOpen = ref(false)
 const refreshing = ref(false)
 const bootstrapped = ref(false)
@@ -138,11 +141,44 @@ async function handleRefresh(): Promise<void> {
 }
 
 function openAddRepo(): void {
-  addRepoOpen.value = true
+  editingRepo.value = null
+  repoModalOpen.value = true
 }
 
-function closeAddRepo(): void {
-  addRepoOpen.value = false
+function openEditRepo(repo: Repository): void {
+  editingRepo.value = repo
+  repoModalOpen.value = true
+}
+
+function closeRepoModal(): void {
+  repoModalOpen.value = false
+  editingRepo.value = null
+}
+
+async function handleRepoSaved(updated: Repository): Promise<void> {
+  const previous = editingRepo.value
+  repoModalOpen.value = false
+  editingRepo.value = null
+  if (!previous || previous.id !== updated.id) return
+  if (activeRepoId.value !== updated.id) return
+  const reloadNeeded =
+    previous.path !== updated.path ||
+    previous.default_revset !== updated.default_revset
+  if (reloadNeeded) {
+    await loadRepoView(updated.id)
+  }
+}
+
+function openRemoveRepo(repo: Repository): void {
+  repoPendingDelete.value = repo
+}
+
+function closeRemoveRepo(): void {
+  repoPendingDelete.value = null
+}
+
+function handleRepoRemoved(): void {
+  repoPendingDelete.value = null
 }
 
 function toggleDrawer(): void {
@@ -180,6 +216,8 @@ async function handleJumpToThread(thread: ThreadWithComments): Promise<void> {
       :refreshing="refreshing"
       @toggle-drawer="toggleDrawer"
       @open-add-repo="openAddRepo"
+      @edit-repo="openEditRepo"
+      @remove-repo="openRemoveRepo"
       @refresh="handleRefresh"
     />
 
@@ -332,6 +370,18 @@ async function handleJumpToThread(thread: ThreadWithComments): Promise<void> {
       @jump="handleJumpToThread"
     />
 
-    <AddRepoModal :open="addRepoOpen" @close="closeAddRepo" />
+    <RepoModal
+      :open="repoModalOpen"
+      :repo="editingRepo"
+      @close="closeRepoModal"
+      @saved="handleRepoSaved"
+    />
+
+    <RemoveRepoModal
+      :open="repoPendingDelete !== null"
+      :repo="repoPendingDelete"
+      @close="closeRemoveRepo"
+      @removed="handleRepoRemoved"
+    />
   </div>
 </template>

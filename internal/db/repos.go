@@ -175,18 +175,22 @@ func (s *Store) FindRepoByIdentifier(ctx context.Context, identifier string) (*R
 	return best, nil
 }
 
-// UpdateRepo updates a repository's display name and default revset.
-func (s *Store) UpdateRepo(ctx context.Context, id, name, defaultRevset string) (*Repository, error) {
+// UpdateRepo updates a repository's display name, path, and default revset.
+func (s *Store) UpdateRepo(ctx context.Context, id, name, path, defaultRevset string) (*Repository, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return nil, fmt.Errorf("repository name must not be empty")
 	}
+	normalizedPath, err := normalizePath(path)
+	if err != nil {
+		return nil, err
+	}
 
 	result, err := s.DB.ExecContext(ctx, `
 		UPDATE repositories
-		SET name = ?, default_revset = ?, updated_at = ?
+		SET name = ?, path = ?, default_revset = ?, updated_at = ?
 		WHERE id = ?`,
-		name, defaultRevset, nowString(), id,
+		name, normalizedPath, defaultRevset, nowString(), id,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("update repository: %w", err)
