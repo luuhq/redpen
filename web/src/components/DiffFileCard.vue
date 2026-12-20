@@ -488,6 +488,20 @@ async function submitFileComment(body: string): Promise<void> {
         <span class="truncate font-mono text-xs font-medium text-zinc-100" :title="displayPath">
           {{ displayPath }}
         </span>
+        <span
+          v-if="visibleThreads.length > 0"
+          class="inline-flex shrink-0 items-center gap-1 rounded-full border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-amber-300"
+          :title="`${visibleThreads.length} comment${visibleThreads.length === 1 ? '' : 's'} in this file`"
+        >
+          <svg class="h-2.5 w-2.5" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+            <path
+              fill-rule="evenodd"
+              d="M18 10c0 3.866-3.582 7-8 7a9.06 9.06 0 01-2.347-.306c-.584.296-1.925.864-4.181 1.234.2-.425.7-1.847.91-2.6C3.23 14.19 2 12.22 2 10c0-3.866 3.582-7 8-7s8 3.134 8 7z"
+              clip-rule="evenodd"
+            />
+          </svg>
+          {{ visibleThreads.length }}
+        </span>
       </div>
 
       <span v-if="file.is_binary" class="rounded bg-zinc-800 px-1.5 py-0.5 text-[10px] text-zinc-400">

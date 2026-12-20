@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { getErrorMessage } from '../api/client'
 import { useCommits } from '../composables/useCommits'
 import { useRepos } from '../composables/useRepos'
 import type { Commit } from '../types'
@@ -14,10 +15,148 @@ const {
   selectedCommitId,
   loadCommits,
   selectCommit,
+  setCommitBookmark,
+  deleteCommitBookmark,
+  pushCommitBookmark,
 } = useCommits()
 
 const revsetInput = ref(revset.value)
 const listRef = ref<HTMLElement | null>(null)
+
+const menuOpenCommitId = ref<string | null>(null)
+const bookmarkInput = ref('')
+const bookmarkSetting = ref(false)
+const bookmarkPushing = ref<string | null>(null)
+const bookmarkDeleting = ref<string | null>(null)
+const bookmarkError = ref<string | null>(null)
+const bookmarkMessage = ref<string | null>(null)
+
+const bookmarkBusy = computed(
+  () =>
+    bookmarkSetting.value ||
+    bookmarkPushing.value !== null ||
+    bookmarkDeleting.value !== null,
+)
+
+const knownBookmarkNames = computed(() => {
+  const names = new Set<string>()
+  for (const commit of commits.value) {
+    for (const bookmark of commit.bookmarks) {
+      names.add(bookmark)
+    }
+    for (const remoteBookmark of commit.remote_bookmarks ?? []) {
+      const at = remoteBookmark.lastIndexOf('@')
+      if (at > 0) names.add(remoteBookmark.slice(0, at))
+    }
+  }
+  return Array.from(names).sort((a, b) => a.localeCompare(b))
+})
+
+function toggleCommitMenu(commitId: string): void {
+  if (menuOpenCommitId.value === commitId) {
+    menuOpenCommitId.value = null
+    return
+  }
+  menuOpenCommitId.value = commitId
+  bookmarkInput.value = ''
+  bookmarkError.value = null
+  bookmarkMessage.value = null
+  bookmarkPushing.value = null
+  bookmarkDeleting.value = null
+}
+
+function closeCommitMenu(): void {
+  menuOpenCommitId.value = null
+}
+
+function otherBookmarkNames(commit: Commit): string[] {
+  const current = new Set(commit.bookmarks)
+  return knownBookmarkNames.value.filter((name) => !current.has(name))
+}
+
+async function setBookmarkOnCommit(
+  commit: Commit,
+  name: string,
+  allowBackwards = false,
+): Promise<void> {
+  if (bookmarkBusy.value) return
+  const repoId = activeRepoId.value
+  if (!repoId) return
+  const trimmed = name.trim()
+  bookmarkError.value = null
+  bookmarkMessage.value = null
+  if (!trimmed) {
+    bookmarkError.value = 'Bookmark name is required.'
+    return
+  }
+  bookmarkSetting.value = true
+  try {
+    await setCommitBookmark(
+      repoId,
+      commit.change_id || commit.commit_id,
+      trimmed,
+      commit.change_id,
+      allowBackwards,
+    )
+    bookmarkInput.value = ''
+    bookmarkMessage.value = `Bookmark "${trimmed}" set on this commit.`
+  } catch (error) {
+    bookmarkError.value = getErrorMessage(error)
+  } finally {
+    bookmarkSetting.value = false
+  }
+}
+
+async function pushBookmarkForCommit(commit: Commit, name: string): Promise<void> {
+  if (bookmarkBusy.value) return
+  const repoId = activeRepoId.value
+  if (!repoId) return
+  bookmarkPushing.value = name
+  bookmarkError.value = null
+  bookmarkMessage.value = null
+  try {
+    const output = await pushCommitBookmark(repoId, name, commit.change_id)
+    bookmarkMessage.value = output.trim() || `Pushed bookmark "${name}".`
+  } catch (error) {
+    bookmarkError.value = getErrorMessage(error)
+  } finally {
+    bookmarkPushing.value = null
+  }
+}
+
+async function removeBookmarkFromCommit(commit: Commit, name: string): Promise<void> {
+  if (bookmarkBusy.value) return
+  const repoId = activeRepoId.value
+  if (!repoId) return
+  if (
+    !window.confirm(
+      `Delete bookmark "${name}"? Its deletion will propagate to tracked remotes on the next deleted-bookmark push.`,
+    )
+  ) {
+    return
+  }
+  bookmarkDeleting.value = name
+  bookmarkError.value = null
+  bookmarkMessage.value = null
+  try {
+    await deleteCommitBookmark(repoId, name, commit.change_id)
+    bookmarkMessage.value = `Removed bookmark "${name}".`
+  } catch (error) {
+    bookmarkError.value = getErrorMessage(error)
+  } finally {
+    bookmarkDeleting.value = null
+  }
+}
+
+function onDocumentClick(): void {
+  if (menuOpenCommitId.value) {
+    menuOpenCommitId.value = null
+  }
+}
+
+watch(activeRepoId, () => {
+  menuOpenCommitId.value = null
+})
 
 const presets = [
   { label: 'Recent', value: '', title: 'Default recent history' },
@@ -85,6 +224,10 @@ function isTypingTarget(target: EventTarget | null): boolean {
 }
 
 function onGlobalKeydown(event: KeyboardEvent): void {
+  if (event.key === 'Escape' && menuOpenCommitId.value) {
+    menuOpenCommitId.value = null
+    return
+  }
   if (event.metaKey || event.ctrlKey || event.altKey) return
   if (event.defaultPrevented) return
   if (isTypingTarget(event.target)) return
@@ -92,6 +235,8 @@ function onGlobalKeydown(event: KeyboardEvent): void {
     if (moveSelection(1)) event.preventDefault()
   } else if (event.key === 'k' || event.key === 'ArrowUp') {
     if (moveSelection(-1)) event.preventDefault()
+  } else if (event.key === 'Escape') {
+    closeCommitMenu()
   }
 }
 
@@ -111,10 +256,12 @@ watch([selectedCommitId, commits], () => {
 
 onMounted(() => {
   window.addEventListener('keydown', onGlobalKeydown)
+  document.addEventListener('click', onDocumentClick)
 })
 
 onUnmounted(() => {
   window.removeEventListener('keydown', onGlobalKeydown)
+  document.removeEventListener('click', onDocumentClick)
 })
 </script>
 
@@ -220,18 +367,21 @@ onUnmounted(() => {
         </p>
       </div>
 
-      <button
+      <div
         v-for="commit in commits"
         :key="commit.commit_id"
-        type="button"
+        role="button"
+        tabindex="0"
         :data-commit-id="commit.commit_id"
-        class="group relative block w-full border-b border-zinc-900/80 px-3 py-2.5 text-left transition-colors"
+        class="group relative block w-full cursor-pointer border-b border-zinc-900/80 px-3 py-2.5 text-left transition-colors"
         :class="
           commit.commit_id === selectedCommitId
             ? 'bg-zinc-800/70'
             : 'hover:bg-zinc-900/70'
         "
         @click="selectCommitRow(commit)"
+        @keydown.enter.self.prevent="selectCommitRow(commit)"
+        @keydown.space.self.prevent="selectCommitRow(commit)"
       >
         <span
           v-if="commit.commit_id === selectedCommitId"
@@ -261,19 +411,37 @@ onUnmounted(() => {
             {{ commit.commit_id_short }}
           </span>
 
-          <span
-            v-if="commit.unresolved_count > 0"
-            class="ml-auto inline-flex shrink-0 items-center gap-0.5 rounded-full bg-rose-500/20 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-rose-300 ring-1 ring-inset ring-rose-500/40"
-            :title="`${commit.unresolved_count} unresolved comment${commit.unresolved_count === 1 ? '' : 's'}`"
-          >
-            <svg class="h-2.5 w-2.5" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
-              <path
-                fill-rule="evenodd"
-                d="M18 10c0 3.866-3.582 7-8 7a9.06 9.06 0 01-2.347-.306c-.584.296-1.925.864-4.181 1.234.2-.425.7-1.847.91-2.6C3.23 14.19 2 12.22 2 10c0-3.866 3.582-7 8-7s8 3.134 8 7z"
-                clip-rule="evenodd"
-              />
-            </svg>
-            {{ commit.unresolved_count }}
+          <span class="ml-auto flex shrink-0 items-center gap-1">
+            <span
+              v-if="commit.unresolved_count > 0"
+              class="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-rose-500/20 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-rose-300 ring-1 ring-inset ring-rose-500/40"
+              :title="`${commit.unresolved_count} unresolved comment${commit.unresolved_count === 1 ? '' : 's'}`"
+            >
+              <svg class="h-2.5 w-2.5" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+                <path
+                  fill-rule="evenodd"
+                  d="M18 10c0 3.866-3.582 7-8 7a9.06 9.06 0 01-2.347-.306c-.584.296-1.925.864-4.181 1.234.2-.425.7-1.847.91-2.6C3.23 14.19 2 12.22 2 10c0-3.866 3.582-7 8-7s8 3.134 8 7z"
+                  clip-rule="evenodd"
+                />
+              </svg>
+              {{ commit.unresolved_count }}
+            </span>
+            <button
+              type="button"
+              class="inline-flex h-5 w-5 items-center justify-center rounded text-zinc-500 transition-colors hover:bg-zinc-800 hover:text-zinc-200"
+              :class="menuOpenCommitId === commit.commit_id ? 'bg-zinc-800 text-zinc-200' : ''"
+              :aria-expanded="menuOpenCommitId === commit.commit_id"
+              aria-haspopup="menu"
+              title="Commit actions"
+              aria-label="Commit actions"
+              @click.stop="toggleCommitMenu(commit.commit_id)"
+            >
+              <svg class="h-3.5 w-3.5" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+                <circle cx="10" cy="4" r="1.5" />
+                <circle cx="10" cy="10" r="1.5" />
+                <circle cx="10" cy="16" r="1.5" />
+              </svg>
+            </button>
           </span>
         </span>
 
@@ -332,7 +500,115 @@ onUnmounted(() => {
             {{ formatRelativeTime(commit.author_timestamp) }}
           </span>
         </span>
-      </button>
+
+        <div
+          v-if="menuOpenCommitId === commit.commit_id"
+          class="absolute right-2 top-10 z-30 w-72 max-w-[calc(100%-1rem)] space-y-2.5 rounded-lg border border-zinc-700/80 bg-zinc-900 p-2.5 text-left shadow-2xl shadow-black/60"
+          role="menu"
+          @click.stop
+        >
+          <div>
+            <div class="mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+              Bookmarks on this commit
+            </div>
+            <p
+              v-if="commit.bookmarks.length === 0"
+              class="rounded-md border border-dashed border-zinc-800 px-2 py-1.5 text-[11px] italic text-zinc-500"
+            >
+              No bookmarks on this commit.
+            </p>
+            <div v-else class="space-y-1">
+              <div
+                v-for="bookmark in commit.bookmarks"
+                :key="`menu-bookmark-${bookmark}`"
+                class="flex items-center gap-1.5 rounded-md border border-zinc-800 bg-zinc-950/60 px-2 py-1"
+              >
+                <span
+                  class="min-w-0 flex-1 truncate font-mono text-[11px] font-medium text-sky-300"
+                  :title="bookmark"
+                >
+                  {{ bookmark }}
+                </span>
+                <button
+                  type="button"
+                  class="rounded border border-emerald-500/40 bg-emerald-500/10 px-1.5 py-0.5 text-[10px] font-medium text-emerald-200 transition-colors hover:border-emerald-500/60 hover:bg-emerald-500/20 disabled:cursor-not-allowed disabled:opacity-50"
+                  :disabled="bookmarkBusy"
+                  @click="pushBookmarkForCommit(commit, bookmark)"
+                >
+                  {{ bookmarkPushing === bookmark ? 'Pushing...' : 'Push' }}
+                </button>
+                <button
+                  type="button"
+                  class="rounded border border-zinc-700/80 bg-zinc-900 px-1.5 py-0.5 text-[10px] font-medium text-zinc-400 transition-colors hover:border-rose-500/40 hover:bg-rose-500/10 hover:text-rose-300 disabled:cursor-not-allowed disabled:opacity-50"
+                  :disabled="bookmarkBusy"
+                  @click="removeBookmarkFromCommit(commit, bookmark)"
+                >
+                  {{ bookmarkDeleting === bookmark ? 'Removing...' : 'Remove' }}
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div v-if="otherBookmarkNames(commit).length > 0">
+            <div class="mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+              Set existing bookmark
+            </div>
+            <div class="flex flex-wrap gap-1">
+              <button
+                v-for="name in otherBookmarkNames(commit)"
+                :key="`move-bookmark-${name}`"
+                type="button"
+                class="max-w-full truncate rounded border border-zinc-700/80 bg-zinc-950 px-1.5 py-0.5 font-mono text-[10px] text-zinc-300 transition-colors hover:border-sky-500/50 hover:bg-sky-500/10 hover:text-sky-200 disabled:cursor-not-allowed disabled:opacity-50"
+                :disabled="bookmarkBusy"
+                :title="`Move bookmark ${name} to this commit`"
+                @click="setBookmarkOnCommit(commit, name, true)"
+              >
+                {{ name }}
+              </button>
+            </div>
+          </div>
+
+          <form class="space-y-1.5" @submit.prevent="setBookmarkOnCommit(commit, bookmarkInput)">
+            <label
+              :for="`bookmark-name-${commit.commit_id}`"
+              class="block text-[10px] font-semibold uppercase tracking-wider text-zinc-500"
+            >
+              New bookmark name
+            </label>
+            <div class="flex items-center gap-1.5">
+              <input
+                :id="`bookmark-name-${commit.commit_id}`"
+                v-model="bookmarkInput"
+                type="text"
+                spellcheck="false"
+                autocomplete="off"
+                placeholder="e.g. feature/my-change"
+                class="block min-w-0 flex-1 rounded-md border border-zinc-700 bg-zinc-950 px-2 py-1 font-mono text-[11px] text-zinc-100 placeholder:text-zinc-600 focus:border-sky-500/60 focus:outline-none focus:ring-1 focus:ring-sky-500/30 disabled:opacity-60"
+                :disabled="bookmarkBusy"
+              />
+              <button
+                type="submit"
+                class="shrink-0 rounded-md bg-sky-600 px-2.5 py-1 text-[11px] font-semibold text-white transition-colors hover:bg-sky-500 disabled:cursor-not-allowed disabled:opacity-50"
+                :disabled="bookmarkBusy || !bookmarkInput.trim()"
+              >
+                {{ bookmarkSetting ? 'Setting...' : 'Set' }}
+              </button>
+            </div>
+          </form>
+
+          <p
+            v-if="bookmarkError"
+            class="rounded border border-rose-500/30 bg-rose-500/10 px-2 py-1.5 text-[11px] text-rose-300"
+            role="alert"
+          >
+            {{ bookmarkError }}
+          </p>
+          <pre
+            v-if="bookmarkMessage"
+            class="max-h-24 overflow-auto whitespace-pre-wrap break-words rounded border border-emerald-500/30 bg-emerald-500/10 px-2 py-1.5 font-mono text-[10px] text-emerald-200"
+          >{{ bookmarkMessage }}</pre>
+        </div>
+      </div>
     </div>
   </aside>
 </template>
