@@ -1,356 +1,425 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import type {
-  CreateThreadRequest,
-  DiffFile,
-  DiffHunk,
-  DiffLine,
-  ThreadWithComments,
-  ViewMode,
-} from '../types'
-import {
-  diffFileDomId,
-  diffLineDomId,
-  highlightLine,
-  languageForPath,
-  statusBadgeClasses,
-  statusLabel,
-  statusLetter,
-} from '../lib/format'
+import { getErrorMessage } from '../api/client'
+import type { DiffViewMode } from '../composables/useCommits'
+import { useRepos } from '../composables/useRepos'
+import { useThreads } from '../composables/useThreads'
+import type { Commit, DiffFile, DiffHunk, DiffLine, ThreadWithComments } from '../types'
+import { fileAnchorId } from '../utils/dom'
+import { highlightLine } from '../utils/highlight'
+import { statusBadgeClass, statusLetter, statusLabel } from '../utils/status'
 import CommentComposer from './CommentComposer.vue'
 import CommentThread from './CommentThread.vue'
 
-interface LineSelection {
-  hunkIndex: number
-  side: 'new' | 'old'
-  anchorLine: number
-  focusLine: number
-  startLine: number
-  endLine: number
-  snippet: string
-}
-
-interface SplitRow {
-  key: string
-  left: DiffLine | null
-  right: DiffLine | null
-  isNoNewline?: boolean
-}
-
 const props = defineProps<{
   file: DiffFile
-  viewMode: ViewMode
-  collapsed: boolean
-  currentCommitId: string
-  currentChangeId: string
   threads: ThreadWithComments[]
+  commit: Commit
+  viewMode: DiffViewMode
   showResolved: boolean
-  highlightedLineKey?: string | null
-  creatingThread?: boolean
+  collapsed: boolean
 }>()
 
 const emit = defineEmits<{
   'toggle-collapse': []
-  'create-thread': [payload: CreateThreadRequest, onDone: () => void]
 }>()
 
-const filePath = computed(() => props.file.new_path || props.file.old_path)
-const language = computed(() => languageForPath(filePath.value))
-const fileDomId = computed(() => diffFileDomId(filePath.value))
+const { activeRepoId } = useRepos()
+const { createThread } = useThreads()
 
-const visibleThreads = computed(() =>
-  props.showResolved
-    ? props.threads
-    : props.threads.filter((thread) => thread.status !== 'resolved'),
-)
+type SelectionSide = 'old' | 'new'
 
-const fileLevelThreads = computed(() =>
-  visibleThreads.value.filter((thread) => thread.side === 'file' || !thread.start_line),
-)
+interface LineSelection {
+  hunkIndex: number
+  anchorIndex: number
+  focusIndex: number
+  side: SelectionSide
+}
 
-const unresolvedFileCount = computed(
-  () => props.threads.filter((thread) => thread.status === 'unresolved').length,
-)
+interface SelectionRange {
+  side: SelectionSide
+  startLine: number
+  endLine: number
+  snippet: string
+  startIdx: number
+  endIdx: number
+}
 
-const fileComposerOpen = ref(false)
+interface SplitCell {
+  line: DiffLine
+  lineIndex: number
+}
+
+interface SplitRow {
+  key: string
+  left: SplitCell | null
+  right: SplitCell | null
+  note?: { line: DiffLine; lineIndex: number }
+}
+
+interface SplitHunk {
+  hunk: DiffHunk
+  hunkIndex: number
+  rows: SplitRow[]
+}
+
+const composerMode = ref<'none' | 'line' | 'file'>('none')
 const selection = ref<LineSelection | null>(null)
+const fileComposerOpen = ref(false)
+const creating = ref(false)
+const createError = ref<string | null>(null)
 
-function lineNumberForSide(line: DiffLine, side: 'new' | 'old'): number | null {
-  const num = side === 'old' ? line.old_line : line.new_line
-  return typeof num === 'number' ? num : null
-}
+const displayPath = computed(() => props.file.new_path || props.file.old_path || '(unknown file)')
+const isRename = computed(
+  () =>
+    Boolean(props.file.old_path) &&
+    Boolean(props.file.new_path) &&
+    props.file.old_path !== props.file.new_path,
+)
 
-function defaultSideForLine(line: DiffLine): 'new' | 'old' | null {
-  if (line.type === 'no_newline') return null
-  if (line.type === 'delete') return line.old_line !== undefined ? 'old' : null
-  if (line.new_line !== undefined) return 'new'
-  if (line.old_line !== undefined) return 'old'
-  return null
-}
-
-function collectSnippet(
-  hunk: DiffHunk,
-  side: 'new' | 'old',
-  startLine: number,
-  endLine: number,
-): string {
-  const lines: string[] = []
-  for (const line of hunk.lines) {
-    if (line.type === 'no_newline') continue
-    const num = lineNumberForSide(line, side)
-    if (num !== null && num >= startLine && num <= endLine) {
-      lines.push(line.content)
-    }
-  }
-  return lines.join('\n')
-}
-
-function openLineComposer(
-  hunkIndex: number,
-  line: DiffLine,
-  forcedSide?: 'new' | 'old',
-  shiftKey = false,
-) {
-  const side = forcedSide ?? defaultSideForLine(line)
-  if (!side) return
-  const lineNum = lineNumberForSide(line, side)
-  if (lineNum === null) return
-
-  const hunk = props.file.hunks[hunkIndex]
-  if (!hunk) return
-
-  fileComposerOpen.value = false
-
-  if (
-    shiftKey &&
-    selection.value &&
-    selection.value.hunkIndex === hunkIndex &&
-    selection.value.side === side
-  ) {
-    const startLine = Math.min(selection.value.anchorLine, lineNum)
-    const endLine = Math.max(selection.value.anchorLine, lineNum)
-    selection.value = {
-      hunkIndex,
-      side,
-      anchorLine: selection.value.anchorLine,
-      focusLine: lineNum,
-      startLine,
-      endLine,
-      snippet: collectSnippet(hunk, side, startLine, endLine),
-    }
-    return
-  }
-
-  selection.value = {
-    hunkIndex,
-    side,
-    anchorLine: lineNum,
-    focusLine: lineNum,
-    startLine: lineNum,
-    endLine: lineNum,
-    snippet: collectSnippet(hunk, side, lineNum, lineNum),
-  }
-}
-
-function isLineSelected(hunkIndex: number, line: DiffLine, side?: 'new' | 'old'): boolean {
-  const sel = selection.value
-  if (!sel || sel.hunkIndex !== hunkIndex) return false
-  if (side && sel.side !== side) return false
-  const num = lineNumberForSide(line, sel.side)
-  if (num === null) return false
-  return num >= sel.startLine && num <= sel.endLine
-}
-
-function isComposerAnchorUnified(hunkIndex: number, line: DiffLine): boolean {
-  const sel = selection.value
-  if (!sel || sel.hunkIndex !== hunkIndex) return false
-  if (sel.side === 'old') {
-    return line.type !== 'add' && line.old_line === sel.focusLine
-  }
-  return line.type !== 'delete' && line.new_line === sel.focusLine
-}
-
-function isComposerAnchorSplit(hunkIndex: number, row: SplitRow): boolean {
-  const sel = selection.value
-  if (!sel || sel.hunkIndex !== hunkIndex) return false
-  if (sel.side === 'old') {
-    return row.left !== null && row.left.old_line === sel.focusLine
-  }
-  return row.right !== null && row.right.new_line === sel.focusLine
-}
-
-function threadsForUnifiedLine(line: DiffLine): ThreadWithComments[] {
-  if (line.type === 'no_newline') return []
-  return visibleThreads.value.filter((thread) => {
-    if (thread.side === 'file' || thread.side === 'commit') return false
-    const anchor = thread.end_line ?? thread.start_line
-    if (anchor === undefined || anchor === null) return false
-    if (thread.side === 'old') {
-      return line.old_line === anchor && line.type !== 'add'
-    }
-    return line.new_line === anchor && line.type !== 'delete'
+const visibleThreads = computed(() => {
+  const paths = new Set<string>()
+  if (props.file.new_path) paths.add(props.file.new_path)
+  if (props.file.old_path) paths.add(props.file.old_path)
+  return props.threads.filter((thread) => {
+    if (thread.side === 'commit') return false
+    if (!thread.file_path || !paths.has(thread.file_path)) return false
+    if (!props.showResolved && thread.status === 'resolved') return false
+    return true
   })
-}
+})
 
-function threadsForSplitSide(line: DiffLine | null, side: 'new' | 'old'): ThreadWithComments[] {
-  if (!line || line.type === 'no_newline') return []
-  const num = side === 'old' ? line.old_line : line.new_line
-  if (num === undefined) return []
-  return visibleThreads.value.filter((thread) => {
-    if (thread.side !== side) return false
-    const anchor = thread.end_line ?? thread.start_line
-    return anchor === num
-  })
-}
+const fileThreads = computed(() =>
+  visibleThreads.value.filter((thread) => thread.side === 'file' || thread.start_line == null),
+)
 
-function lineHighlightKey(line: DiffLine, side?: 'new' | 'old'): string | null {
-  const resolvedSide = side ?? defaultSideForLine(line)
-  if (!resolvedSide) return null
-  const num = lineNumberForSide(line, resolvedSide)
-  if (num === null) return null
-  return `${resolvedSide}:${num}`
-}
-
-function isRowHighlighted(line: DiffLine | null, side?: 'new' | 'old'): boolean {
-  if (!line || !props.highlightedLineKey) return false
-  if (side) {
-    return lineHighlightKey(line, side) === props.highlightedLineKey
+const lineThreadMap = computed(() => {
+  const map = new Map<string, ThreadWithComments[]>()
+  for (const thread of visibleThreads.value) {
+    if (thread.side !== 'new' && thread.side !== 'old') continue
+    if (thread.start_line == null) continue
+    const key = `${thread.side}:${thread.start_line}`
+    const existing = map.get(key)
+    if (existing) {
+      existing.push(thread)
+    } else {
+      map.set(key, [thread])
+    }
   }
-  const newKey = line.new_line !== undefined ? `new:${line.new_line}` : null
-  const oldKey = line.old_line !== undefined ? `old:${line.old_line}` : null
-  return props.highlightedLineKey === newKey || props.highlightedLineKey === oldKey
-}
+  return map
+})
 
-function rowDomId(line: DiffLine): string | undefined {
-  const side = defaultSideForLine(line)
-  if (!side) return undefined
-  const num = lineNumberForSide(line, side)
-  if (num === null) return undefined
-  return diffLineDomId(filePath.value, side, num)
-}
+const availableLineNumbers = computed(() => {
+  const oldLines = new Set<number>()
+  const newLines = new Set<number>()
+  for (const hunk of props.file.hunks) {
+    for (const line of hunk.lines) {
+      if (typeof line.old_line === 'number') oldLines.add(line.old_line)
+      if (typeof line.new_line === 'number') newLines.add(line.new_line)
+    }
+  }
+  return { oldLines, newLines }
+})
 
-function splitCellDomId(line: DiffLine | null, side: 'new' | 'old'): string | undefined {
-  if (!line) return undefined
-  const num = lineNumberForSide(line, side)
-  if (num === null) return undefined
-  return diffLineDomId(filePath.value, side, num)
-}
+const orphanThreads = computed(() => {
+  const fileIds = new Set(fileThreads.value.map((thread) => thread.id))
+  const { oldLines, newLines } = availableLineNumbers.value
+  return visibleThreads.value.filter((thread) => {
+    if (fileIds.has(thread.id)) return false
+    if (thread.start_line == null) return false
+    if (thread.side === 'old') return !oldLines.has(thread.start_line)
+    if (thread.side === 'new') return !newLines.has(thread.start_line)
+    return true
+  })
+})
 
-function unifiedRowClasses(line: DiffLine, hunkIndex: number): string {
-  if (isRowHighlighted(line)) return 'bg-indigo-500/20'
-  if (isLineSelected(hunkIndex, line)) return 'bg-indigo-500/15'
-  if (line.type === 'add') return 'bg-emerald-500/10'
-  if (line.type === 'delete') return 'bg-rose-500/10'
-  if (line.type === 'no_newline') return 'bg-slate-900/60 text-slate-500 italic'
-  return ''
-}
+const selectionRange = computed<SelectionRange | null>(() => {
+  const sel = selection.value
+  if (!sel || composerMode.value !== 'line') return null
+  const hunk = props.file.hunks[sel.hunkIndex]
+  if (!hunk) return null
+  const startIdx = Math.min(sel.anchorIndex, sel.focusIndex)
+  const endIdx = Math.max(sel.anchorIndex, sel.focusIndex)
+  const numbered: { line: DiffLine; index: number }[] = []
+  for (let i = startIdx; i <= endIdx; i++) {
+    const line = hunk.lines[i]
+    if (line && line.type !== 'no_newline') {
+      numbered.push({ line, index: i })
+    }
+  }
+  if (numbered.length === 0) return null
+  const numbers: number[] = []
+  for (const { line } of numbered) {
+    const value = sel.side === 'old' ? line.old_line : line.new_line
+    if (typeof value === 'number') numbers.push(value)
+  }
+  if (numbers.length === 0) return null
+  return {
+    side: sel.side,
+    startLine: Math.min(...numbers),
+    endLine: Math.max(...numbers),
+    snippet: numbered.map(({ line }) => line.content).join('\n'),
+    startIdx,
+    endIdx,
+  }
+})
 
-function splitCellClasses(line: DiffLine | null, hunkIndex: number, side: 'new' | 'old'): string {
-  if (!line) return 'bg-[#0b0e14]/70'
-  if (isRowHighlighted(line, side)) return 'bg-indigo-500/20'
-  if (isLineSelected(hunkIndex, line, side)) return 'bg-indigo-500/15'
-  if (line.type === 'add') return 'bg-emerald-500/10'
-  if (line.type === 'delete') return 'bg-rose-500/10'
-  return ''
-}
+const selectionLabel = computed(() => {
+  const range = selectionRange.value
+  if (!range) return 'Select a line'
+  const side = range.side === 'old' ? 'old' : 'new'
+  if (range.startLine === range.endLine) return `${side} line ${range.startLine}`
+  return `${side} lines ${range.startLine}–${range.endLine}`
+})
 
-function gutterPrefix(line: DiffLine): string {
-  if (line.type === 'add') return '+'
-  if (line.type === 'delete') return '-'
-  return ' '
-}
+const selectionPreview = computed(() => {
+  const first = selectionRange.value?.snippet.split('\n')[0] ?? ''
+  return first.length > 90 ? `${first.slice(0, 90)}…` : first
+})
 
-function prefixColor(line: DiffLine): string {
-  if (line.type === 'add') return 'text-emerald-400'
-  if (line.type === 'delete') return 'text-rose-400'
-  return 'text-slate-600'
-}
+const composerKey = computed(() => {
+  const sel = selection.value
+  if (!sel) return 'none'
+  return `${sel.hunkIndex}:${sel.anchorIndex}:${sel.side}`
+})
 
-function buildSplitRows(hunk: DiffHunk, hunkIndex: number): SplitRow[] {
+function buildSplitRows(hunk: DiffHunk): SplitRow[] {
   const rows: SplitRow[] = []
   const lines = hunk.lines
   let i = 0
+  let rowKey = 0
   while (i < lines.length) {
     const line = lines[i]
-    if (line.type === 'context') {
+    if (line.type === 'no_newline') {
       rows.push({
-        key: `${hunkIndex}:c:${i}`,
-        left: line,
-        right: line,
-      })
-      i += 1
-    } else if (line.type === 'no_newline') {
-      rows.push({
-        key: `${hunkIndex}:nn:${i}`,
-        left: line,
+        key: `n-${rowKey++}`,
+        left: null,
         right: null,
-        isNoNewline: true,
+        note: { line, lineIndex: i },
       })
-      i += 1
-    } else {
-      const deletes: DiffLine[] = []
-      const adds: DiffLine[] = []
-      while (i < lines.length && lines[i].type === 'delete') {
-        deletes.push(lines[i])
-        i += 1
+      i++
+      continue
+    }
+    if (line.type === 'delete' || line.type === 'add') {
+      const deletes: SplitCell[] = []
+      const adds: SplitCell[] = []
+      while (i < lines.length) {
+        const current = lines[i]
+        if (current.type === 'delete') {
+          deletes.push({ line: current, lineIndex: i })
+          i++
+          continue
+        }
+        if (current.type === 'add') {
+          adds.push({ line: current, lineIndex: i })
+          i++
+          continue
+        }
+        break
       }
-      while (i < lines.length && lines[i].type === 'add') {
-        adds.push(lines[i])
-        i += 1
-      }
-      const pairCount = Math.max(deletes.length, adds.length)
-      for (let j = 0; j < pairCount; j += 1) {
+      const max = Math.max(deletes.length, adds.length)
+      for (let k = 0; k < max; k++) {
         rows.push({
-          key: `${hunkIndex}:p:${i}:${j}`,
-          left: deletes[j] ?? null,
-          right: adds[j] ?? null,
+          key: `d-${rowKey++}`,
+          left: deletes[k] ?? null,
+          right: adds[k] ?? null,
         })
       }
+      continue
     }
+    rows.push({
+      key: `c-${rowKey++}`,
+      left: { line, lineIndex: i },
+      right: { line, lineIndex: i },
+    })
+    i++
   }
   return rows
 }
 
-function selectionContextLabel(): string {
-  const sel = selection.value
-  if (!sel) return ''
-  const sideLabel = sel.side === 'old' ? 'old' : 'new'
-  if (sel.startLine === sel.endLine) {
-    return `Comment on ${sideLabel} line ${sel.startLine} · Shift+click another line to extend`
+const splitHunks = computed<SplitHunk[]>(() =>
+  props.file.hunks.map((hunk, hunkIndex) => ({
+    hunk,
+    hunkIndex,
+    rows: buildSplitRows(hunk),
+  })),
+)
+
+function threadsForLine(line: DiffLine | null | undefined): ThreadWithComments[] {
+  if (!line) return []
+  const map = lineThreadMap.value
+  const result: ThreadWithComments[] = []
+  const seen = new Set<string>()
+  if (typeof line.new_line === 'number') {
+    for (const thread of map.get(`new:${line.new_line}`) ?? []) {
+      if (!seen.has(thread.id)) {
+        seen.add(thread.id)
+        result.push(thread)
+      }
+    }
   }
-  return `Comment on ${sideLabel} lines ${sel.startLine}–${sel.endLine}`
+  if (typeof line.old_line === 'number') {
+    for (const thread of map.get(`old:${line.old_line}`) ?? []) {
+      if (!seen.has(thread.id)) {
+        seen.add(thread.id)
+        result.push(thread)
+      }
+    }
+  }
+  return result
 }
 
-function submitLineComment(body: string) {
+function threadsForRow(row: SplitRow): ThreadWithComments[] {
+  const result: ThreadWithComments[] = []
+  const seen = new Set<string>()
+  for (const line of [row.left?.line, row.right?.line]) {
+    if (!line) continue
+    for (const thread of threadsForLine(line)) {
+      if (!seen.has(thread.id)) {
+        seen.add(thread.id)
+        result.push(thread)
+      }
+    }
+  }
+  return result
+}
+
+function openLineComposer(hunkIndex: number, lineIndex: number, side?: SelectionSide): void {
+  const hunk = props.file.hunks[hunkIndex]
+  const line = hunk?.lines[lineIndex]
+  if (!hunk || !line || line.type === 'no_newline') return
+  const resolvedSide: SelectionSide = side ?? (line.type === 'delete' ? 'old' : 'new')
+  selection.value = {
+    hunkIndex,
+    anchorIndex: lineIndex,
+    focusIndex: lineIndex,
+    side: resolvedSide,
+  }
+  composerMode.value = 'line'
+  fileComposerOpen.value = false
+  createError.value = null
+}
+
+function handleLineClick(hunkIndex: number, lineIndex: number, event: MouseEvent): void {
+  if (!event.shiftKey) return
   const sel = selection.value
-  if (!sel) return
-  emit(
-    'create-thread',
-    {
-      change_id: props.currentChangeId,
-      commit_id: props.currentCommitId,
-      file_path: filePath.value,
-      side: sel.side,
-      start_line: sel.startLine,
-      end_line: sel.endLine,
-      line_snippet: sel.snippet,
-      body,
-      author_type: 'user',
-      author_name: 'user',
-    },
-    () => {
-      selection.value = null
-    },
+  if (!sel || composerMode.value !== 'line' || sel.hunkIndex !== hunkIndex) return
+  const line = props.file.hunks[hunkIndex]?.lines[lineIndex]
+  if (!line || line.type === 'no_newline') return
+  event.preventDefault()
+  selection.value = { ...sel, focusIndex: lineIndex }
+}
+
+function closeLineComposer(): void {
+  composerMode.value = 'none'
+  selection.value = null
+  createError.value = null
+}
+
+function toggleFileComposer(): void {
+  fileComposerOpen.value = !fileComposerOpen.value
+  if (fileComposerOpen.value) {
+    composerMode.value = 'none'
+    selection.value = null
+    createError.value = null
+  } else {
+    createError.value = null
+  }
+}
+
+function isLineInSelection(hunkIndex: number, lineIndex: number): boolean {
+  const sel = selection.value
+  if (!sel || composerMode.value !== 'line' || sel.hunkIndex !== hunkIndex) return false
+  return (
+    lineIndex >= Math.min(sel.anchorIndex, sel.focusIndex) &&
+    lineIndex <= Math.max(sel.anchorIndex, sel.focusIndex)
   )
 }
 
-function submitFileComment(body: string) {
-  emit(
-    'create-thread',
-    {
-      change_id: props.currentChangeId,
-      commit_id: props.currentCommitId,
-      file_path: filePath.value,
+function lineIsComposerRow(hunkIndex: number, lineIndex: number): boolean {
+  const sel = selection.value
+  if (!sel || composerMode.value !== 'line' || sel.hunkIndex !== hunkIndex) return false
+  return lineIndex === Math.max(sel.anchorIndex, sel.focusIndex)
+}
+
+function rowIsComposerRow(hunkIndex: number, row: SplitRow): boolean {
+  const sel = selection.value
+  if (!sel || composerMode.value !== 'line' || sel.hunkIndex !== hunkIndex) return false
+  const focus = Math.max(sel.anchorIndex, sel.focusIndex)
+  return (
+    row.left?.lineIndex === focus ||
+    row.right?.lineIndex === focus ||
+    row.note?.lineIndex === focus
+  )
+}
+
+function lineMarker(line: DiffLine): string {
+  if (line.type === 'add') return '+'
+  if (line.type === 'delete') return '-'
+  return ''
+}
+
+function markerClass(line: DiffLine): string {
+  if (line.type === 'add') return 'text-emerald-400/80'
+  if (line.type === 'delete') return 'text-rose-400/80'
+  return 'text-transparent'
+}
+
+function unifiedRowClass(hunkIndex: number, lineIndex: number, line: DiffLine): string {
+  if (isLineInSelection(hunkIndex, lineIndex)) return 'bg-sky-500/15'
+  if (line.type === 'add') return 'bg-emerald-500/[0.07]'
+  if (line.type === 'delete') return 'bg-rose-500/[0.07]'
+  return ''
+}
+
+function splitCellClass(hunkIndex: number, lineIndex: number, line: DiffLine): string {
+  if (isLineInSelection(hunkIndex, lineIndex)) return 'bg-sky-500/15'
+  if (line.type === 'delete') return 'bg-rose-500/[0.07]'
+  if (line.type === 'add') return 'bg-emerald-500/[0.07]'
+  return ''
+}
+
+async function submitLineComment(body: string): Promise<void> {
+  const repoId = activeRepoId.value
+  const range = selectionRange.value
+  if (!repoId || creating.value) return
+  if (!range) {
+    createError.value = 'Could not determine the selected line range.'
+    return
+  }
+  creating.value = true
+  createError.value = null
+  try {
+    await createThread(repoId, {
+      change_id: props.commit.change_id,
+      commit_id: props.commit.commit_id,
+      file_path: displayPath.value,
+      side: range.side,
+      start_line: range.startLine,
+      end_line: range.endLine,
+      line_snippet: range.snippet,
+      body,
+      author_type: 'user',
+      author_name: 'user',
+    })
+    closeLineComposer()
+  } catch (error) {
+    createError.value = getErrorMessage(error)
+  } finally {
+    creating.value = false
+  }
+}
+
+async function submitFileComment(body: string): Promise<void> {
+  const repoId = activeRepoId.value
+  if (!repoId || creating.value) return
+  creating.value = true
+  createError.value = null
+  try {
+    await createThread(repoId, {
+      change_id: props.commit.change_id,
+      commit_id: props.commit.commit_id,
+      file_path: displayPath.value,
       side: 'file',
       start_line: null,
       end_line: null,
@@ -358,361 +427,261 @@ function submitFileComment(body: string) {
       body,
       author_type: 'user',
       author_name: 'user',
-    },
-    () => {
-      fileComposerOpen.value = false
-    },
-  )
-}
-
-function openFileComment() {
-  selection.value = null
-  fileComposerOpen.value = true
-  if (props.collapsed) emit('toggle-collapse')
-}
-
-function handleUnifiedRowClick(
-  event: MouseEvent,
-  hunkIndex: number,
-  line: DiffLine,
-) {
-  if (!event.shiftKey || !selection.value) return
-  if (line.type === 'no_newline') return
-  event.preventDefault()
-  let forcedSide: 'new' | 'old' | undefined
-  if (
-    selection.value.hunkIndex === hunkIndex &&
-    lineNumberForSide(line, selection.value.side) !== null
-  ) {
-    forcedSide = selection.value.side
+    })
+    fileComposerOpen.value = false
+  } catch (error) {
+    createError.value = getErrorMessage(error)
+  } finally {
+    creating.value = false
   }
-  openLineComposer(hunkIndex, line, forcedSide, true)
-}
-
-function handleSplitCellClick(
-  event: MouseEvent,
-  hunkIndex: number,
-  line: DiffLine | null,
-  side: 'new' | 'old',
-) {
-  if (!event.shiftKey || !selection.value || !line) return
-  if (line.type === 'no_newline') return
-  event.preventDefault()
-  openLineComposer(hunkIndex, line, side, true)
 }
 </script>
 
 <template>
-  <article
-    :id="fileDomId"
-    class="overflow-hidden rounded-lg border border-slate-800/80 bg-[#0d1119] shadow-sm shadow-black/25"
-    :data-file-path="filePath"
+  <section
+    :id="fileAnchorId(displayPath)"
+    class="scroll-mt-12 rounded-lg border border-zinc-800 bg-zinc-950 shadow-sm"
   >
+    <!-- Sticky file header -->
     <header
-      class="sticky top-0 z-10 flex items-center justify-between gap-2 border-b border-slate-800/80 bg-[#131823]/95 px-3 py-2 backdrop-blur-xs"
+      class="sticky top-12 z-20 flex flex-wrap items-center gap-2 rounded-t-lg border-b border-zinc-800 bg-zinc-900/95 px-3 py-2 backdrop-blur"
     >
-      <div class="flex min-w-0 items-center gap-2">
-        <button
-          type="button"
-          class="flex h-5 w-5 shrink-0 items-center justify-center rounded text-slate-400 transition hover:bg-slate-800 hover:text-slate-100"
-          :aria-expanded="!collapsed"
-          :aria-label="collapsed ? `Expand ${filePath}` : `Collapse ${filePath}`"
-          @click="emit('toggle-collapse')"
+      <button
+        type="button"
+        class="rounded p-0.5 text-zinc-500 transition-colors hover:bg-zinc-800 hover:text-zinc-200"
+        :aria-expanded="!collapsed"
+        :title="collapsed ? 'Expand file diff' : 'Collapse file diff'"
+        @click="emit('toggle-collapse')"
+      >
+        <svg
+          class="h-3.5 w-3.5 transition-transform"
+          :class="{ '-rotate-90': collapsed }"
+          viewBox="0 0 20 20"
+          fill="currentColor"
+          aria-hidden="true"
         >
-          <svg
-            class="h-3.5 w-3.5 transition-transform"
-            :class="collapsed ? '-rotate-90' : ''"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="2"
-          >
-            <path stroke-linecap="round" stroke-linejoin="round" d="m6 9 6 6 6-6" />
-          </svg>
-        </button>
+          <path
+            fill-rule="evenodd"
+            d="M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z"
+            clip-rule="evenodd"
+          />
+        </svg>
+      </button>
 
+      <span
+        class="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded font-mono text-[11px] font-bold leading-none ring-1 ring-inset"
+        :class="statusBadgeClass(file.status)"
+        :title="statusLabel(file.status)"
+      >
+        {{ statusLetter(file.status) }}
+      </span>
+
+      <div class="flex min-w-0 flex-1 items-center gap-1.5">
         <span
-          class="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded border font-mono text-[10px] font-bold"
-          :class="statusBadgeClasses(file.status)"
-          :title="statusLabel(file.status)"
+          v-if="isRename"
+          class="hidden max-w-[35%] truncate font-mono text-[11px] text-zinc-500 sm:inline"
+          :title="file.old_path"
         >
-          {{ statusLetter(file.status) }}
+          {{ file.old_path }} →
         </span>
-
-        <span class="min-w-0 truncate font-mono text-xs font-medium text-slate-100" :title="filePath">
-          <template v-if="file.old_path && file.new_path && file.old_path !== file.new_path">
-            <span class="text-slate-500">{{ file.old_path }}</span>
-            <span class="mx-1 text-slate-600">→</span>
-          </template>
-          {{ filePath }}
-        </span>
-
-        <span
-          v-if="unresolvedFileCount > 0"
-          class="shrink-0 rounded-full border border-amber-500/35 bg-amber-500/15 px-1.5 py-0.2 text-[10px] font-semibold text-amber-200"
-        >
-          {{ unresolvedFileCount }}
+        <span class="truncate font-mono text-xs font-medium text-zinc-100" :title="displayPath">
+          {{ displayPath }}
         </span>
       </div>
 
-      <div class="flex shrink-0 items-center gap-2.5">
-        <div class="flex items-center gap-1.5 font-mono text-[11px]">
-          <span v-if="file.additions > 0" class="text-emerald-400">+{{ file.additions }}</span>
-          <span v-if="file.deletions > 0" class="text-rose-400">-{{ file.deletions }}</span>
-          <span v-if="file.additions === 0 && file.deletions === 0" class="text-slate-500">0</span>
-        </div>
+      <span v-if="file.is_binary" class="rounded bg-zinc-800 px-1.5 py-0.5 text-[10px] text-zinc-400">
+        binary
+      </span>
 
-        <button
-          type="button"
-          class="rounded-md border border-slate-700/80 bg-[#0d1119] px-2 py-0.5 text-[11px] font-medium text-slate-300 transition hover:border-indigo-500/40 hover:bg-indigo-500/10 hover:text-indigo-200"
-          @click="openFileComment"
-        >
-          Comment on file
-        </button>
-      </div>
+      <span class="inline-flex shrink-0 items-center gap-1 font-mono text-[11px]">
+        <span class="text-emerald-400">+{{ file.additions }}</span>
+        <span class="text-zinc-600">/</span>
+        <span class="text-rose-400">-{{ file.deletions }}</span>
+      </span>
+
+      <button
+        type="button"
+        class="inline-flex shrink-0 items-center gap-1 rounded-md border border-zinc-700/80 bg-zinc-900 px-2 py-1 text-[11px] font-medium text-zinc-300 transition-colors hover:border-red-500/40 hover:bg-red-500/10 hover:text-red-200"
+        @click.stop="toggleFileComposer"
+      >
+        <svg class="h-3 w-3" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+          <path
+            fill-rule="evenodd"
+            d="M10 3a1 1 0 011 1v5h5a1 1 0 110 2h-5v5a1 1 0 11-2 0v-5H4a1 1 0 110-2h5V4a1 1 0 011-1z"
+            clip-rule="evenodd"
+          />
+        </svg>
+        Comment on file
+      </button>
     </header>
 
-    <div v-show="!collapsed">
-      <!-- File-level threads & composer -->
+    <div v-if="!collapsed">
+      <!-- File-level threads and composer -->
       <div
-        v-if="fileLevelThreads.length > 0 || fileComposerOpen"
-        class="space-y-2.5 border-b border-slate-800/70 bg-[#0b0f17] p-3"
+        v-if="fileThreads.length > 0 || fileComposerOpen"
+        class="space-y-2 border-b border-zinc-800 bg-zinc-900/25 px-3 py-3"
       >
+        <div
+          v-if="fileThreads.length > 0"
+          class="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-wider text-zinc-500"
+        >
+          File comments ({{ fileThreads.length }})
+        </div>
         <CommentThread
-          v-for="thread in fileLevelThreads"
+          v-for="thread in fileThreads"
           :key="thread.id"
           :thread="thread"
-          :current-commit-id="currentCommitId"
-          compact
+          :current-commit="commit"
         />
-        <CommentComposer
-          v-if="fileComposerOpen"
-          :context-label="`Comment on file ${filePath}`"
-          placeholder="Leave a file-level comment (Markdown supported)"
-          submit-label="Comment"
-          autofocus
-          :busy="creatingThread"
-          @submit="submitFileComment"
-          @cancel="fileComposerOpen = false"
-        />
+        <div v-if="fileComposerOpen" class="space-y-2">
+          <div class="text-[11px] text-zinc-500">
+            New file comment on <code class="font-mono text-zinc-300">{{ displayPath }}</code>
+          </div>
+          <CommentComposer
+            key="file-composer"
+            placeholder="Leave a comment on this file... (Markdown supported)"
+            submit-label="Comment on file"
+            :loading="creating"
+            autofocus
+            @submit="submitFileComment"
+            @cancel="toggleFileComposer"
+          />
+          <p
+            v-if="createError"
+            class="rounded-md border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300"
+          >
+            {{ createError }}
+          </p>
+        </div>
       </div>
 
-      <div v-if="file.is_binary" class="px-4 py-6 text-center text-xs text-slate-500">
-        Binary file changed — inline diff unavailable.
+      <!-- Binary / empty states -->
+      <div
+        v-if="file.is_binary"
+        class="px-4 py-5 text-center text-xs italic text-zinc-500"
+      >
+        Binary file — diff content is not shown.
+      </div>
+      <div
+        v-else-if="file.hunks.length === 0"
+        class="px-4 py-5 text-center text-xs italic text-zinc-500"
+      >
+        No textual changes in this file.
       </div>
 
-      <div v-else-if="file.hunks.length === 0" class="px-4 py-5 text-center text-xs text-slate-500">
-        No textual diff hunks.
-      </div>
-
-      <!-- Unified Diff View -->
-      <div v-else-if="viewMode === 'unified'" class="overflow-x-auto">
-        <table class="w-full border-collapse font-mono text-[12px] leading-5">
+      <!-- Unified diff -->
+      <div
+        v-else-if="viewMode === 'unified'"
+        class="overflow-x-auto rounded-b-lg"
+      >
+        <table class="w-full min-w-max border-collapse font-mono">
           <tbody>
-            <template v-for="(hunk, hunkIndex) in file.hunks" :key="`${hunkIndex}:${hunk.header}`">
-              <tr class="border-y border-slate-800/70 bg-[#131926] text-[11px] text-sky-300/80">
-                <td colspan="4" class="px-3 py-1 select-none">{{ hunk.header }}</td>
+            <template v-for="(hunk, hunkIndex) in file.hunks" :key="hunkIndex">
+              <tr>
+                <td
+                  colspan="5"
+                  class="border-y border-zinc-800/80 bg-zinc-900/70 px-3 py-1 text-[11px] text-zinc-500"
+                >
+                  {{ hunk.header }}
+                </td>
               </tr>
-
-              <template v-for="(line, lineIndex) in hunk.lines" :key="`${hunkIndex}:${lineIndex}`">
+              <template v-for="(line, lineIndex) in hunk.lines" :key="lineIndex">
                 <tr
-                  :id="rowDomId(line)"
-                  class="group"
-                  :class="unifiedRowClasses(line, hunkIndex)"
-                  @click="handleUnifiedRowClick($event, hunkIndex, line)"
+                  v-if="line.type === 'no_newline'"
+                  class="border-t border-zinc-900/50 bg-zinc-900/20"
                 >
                   <td
-                    class="w-11 select-none border-r border-slate-800/50 pr-2 text-right text-[11px] text-slate-600 align-top"
+                    colspan="5"
+                    class="px-3 py-0.5 text-[11px] italic text-zinc-500"
                   >
-                    {{ line.type === 'no_newline' ? '' : (line.old_line ?? '') }}
-                  </td>
-                  <td
-                    class="w-11 select-none border-r border-slate-800/50 pr-2 text-right text-[11px] text-slate-600 align-top"
-                  >
-                    {{ line.type === 'no_newline' ? '' : (line.new_line ?? '') }}
-                  </td>
-                  <td class="w-7 select-none px-0.5 text-center align-top relative">
-                    <button
-                      v-if="line.type !== 'no_newline'"
-                      type="button"
-                      class="inline-flex h-4 w-4 items-center justify-center rounded bg-indigo-500 text-[11px] font-bold leading-none text-white opacity-0 shadow-sm transition group-hover:opacity-100 focus:opacity-100 hover:bg-indigo-400"
-                      title="Click to comment · Shift+click to extend range"
-                      aria-label="Add inline comment"
-                      @click.stop="openLineComposer(hunkIndex, line, undefined, $event.shiftKey)"
-                    >
-                      +
-                    </button>
-                  </td>
-                  <td class="whitespace-pre pr-4 align-top">
-                    <template v-if="line.type === 'no_newline'">
-                      <span class="text-slate-500">{{ line.content }}</span>
-                    </template>
-                    <template v-else>
-                      <span class="mr-1.5 inline-block w-2.5 select-none" :class="prefixColor(line)">{{ gutterPrefix(line) }}</span>
-                      <!-- highlightLine uses highlight.js escaped output -->
-                      <span v-html="highlightLine(line.content, language)"></span>
-                    </template>
+                    \ {{ line.content }}
                   </td>
                 </tr>
-
                 <tr
-                  v-if="threadsForUnifiedLine(line).length > 0 || isComposerAnchorUnified(hunkIndex, line)"
+                  v-else
+                  class="group/line border-t border-zinc-900/50 transition-colors hover:bg-zinc-800/25"
+                  :class="unifiedRowClass(hunkIndex, lineIndex, line)"
+                  @click="handleLineClick(hunkIndex, lineIndex, $event)"
                 >
-                  <td colspan="4" class="border-y border-slate-800/60 bg-[#0b0f17] px-3 py-2.5">
-                    <div class="max-w-3xl space-y-2.5">
-                      <CommentThread
-                        v-for="thread in threadsForUnifiedLine(line)"
-                        :key="thread.id"
-                        :thread="thread"
-                        :current-commit-id="currentCommitId"
-                      />
-                      <CommentComposer
-                        v-if="isComposerAnchorUnified(hunkIndex, line) && selection"
-                        :context-label="selectionContextLabel()"
-                        :snippet="selection.snippet"
-                        placeholder="Leave an inline comment (Markdown supported)"
-                        submit-label="Comment"
-                        autofocus
-                        :busy="creatingThread"
-                        @submit="submitLineComment"
-                        @cancel="selection = null"
-                      />
-                    </div>
-                  </td>
-                </tr>
-              </template>
-            </template>
-          </tbody>
-        </table>
-      </div>
-
-      <!-- Split Diff View -->
-      <div v-else class="overflow-x-auto">
-        <table class="w-full table-fixed border-collapse font-mono text-[12px] leading-5">
-          <colgroup>
-            <col class="w-11" />
-            <col class="w-6" />
-            <col class="w-[calc(50%-4.25rem)]" />
-            <col class="w-11" />
-            <col class="w-6" />
-            <col class="w-[calc(50%-4.25rem)]" />
-          </colgroup>
-          <tbody>
-            <template v-for="(hunk, hunkIndex) in file.hunks" :key="`${hunkIndex}:${hunk.header}`">
-              <tr class="border-y border-slate-800/70 bg-[#131926] text-[11px] text-sky-300/80">
-                <td colspan="6" class="px-3 py-1 select-none">{{ hunk.header }}</td>
-              </tr>
-
-              <template v-for="row in buildSplitRows(hunk, hunkIndex)" :key="row.key">
-                <tr v-if="row.isNoNewline" class="bg-slate-900/60 italic text-slate-500">
-                  <td colspan="6" class="px-3 py-0.5 text-[11px]">{{ row.left?.content }}</td>
-                </tr>
-                <tr v-else>
-                  <!-- Left (old) side -->
                   <td
-                    :id="splitCellDomId(row.left, 'old')"
-                    class="select-none border-r border-slate-800/50 pr-2 text-right text-[11px] text-slate-600 align-top"
-                    :class="splitCellClasses(row.left, hunkIndex, 'old')"
-                    @click="handleSplitCellClick($event, hunkIndex, row.left, 'old')"
+                    class="w-10 min-w-10 select-none px-2 py-0.5 text-right text-[11px] leading-[1.55] text-zinc-600"
                   >
-                    {{ row.left?.old_line ?? '' }}
+                    {{ line.old_line ?? '' }}
                   </td>
                   <td
-                    class="group/left select-none px-0.5 text-center align-top"
-                    :class="splitCellClasses(row.left, hunkIndex, 'old')"
+                    class="w-10 min-w-10 select-none px-2 py-0.5 text-right text-[11px] leading-[1.55] text-zinc-600"
                   >
+                    {{ line.new_line ?? '' }}
+                  </td>
+                  <td class="w-7 min-w-7 select-none p-0 text-center align-middle">
                     <button
-                      v-if="row.left && row.left.old_line !== undefined"
                       type="button"
-                      class="inline-flex h-4 w-4 items-center justify-center rounded bg-indigo-500 text-[11px] font-bold leading-none text-white opacity-0 transition group-hover/left:opacity-100 focus:opacity-100 hover:bg-indigo-400"
-                      title="Comment on old line · Shift+click to extend range"
-                      aria-label="Add comment on old line"
-                      @click.stop="openLineComposer(hunkIndex, row.left, 'old', $event.shiftKey)"
+                      class="inline-flex h-5 w-5 items-center justify-center rounded border border-transparent text-sm font-bold leading-none text-zinc-400 opacity-0 transition-all hover:border-red-500/40 hover:bg-red-500/15 hover:text-red-300 focus:opacity-100 group-hover/line:opacity-100"
+                      :class="isLineInSelection(hunkIndex, lineIndex) ? 'opacity-100' : ''"
+                      title="Comment on this line"
+                      @click.stop="openLineComposer(hunkIndex, lineIndex)"
                     >
                       +
                     </button>
                   </td>
                   <td
-                    class="overflow-x-auto whitespace-pre border-r border-slate-800/80 pr-3 align-top"
-                    :class="splitCellClasses(row.left, hunkIndex, 'old')"
-                    @click="handleSplitCellClick($event, hunkIndex, row.left, 'old')"
+                    class="w-5 min-w-5 select-none px-0.5 text-center text-xs leading-[1.55]"
+                    :class="markerClass(line)"
                   >
-                    <template v-if="row.left">
-                      <span class="mr-1 inline-block w-2.5 select-none" :class="row.left.type === 'delete' ? 'text-rose-400' : 'text-slate-600'">{{ row.left.type === 'delete' ? '-' : ' ' }}</span>
-                      <!-- highlightLine uses highlight.js escaped output -->
-                      <span v-html="highlightLine(row.left.content, language)"></span>
-                    </template>
+                    {{ lineMarker(line) }}
                   </td>
-
-                  <!-- Right (new) side -->
-                  <td
-                    :id="splitCellDomId(row.right, 'new')"
-                    class="select-none border-r border-slate-800/50 pr-2 text-right text-[11px] text-slate-600 align-top"
-                    :class="splitCellClasses(row.right, hunkIndex, 'new')"
-                    @click="handleSplitCellClick($event, hunkIndex, row.right, 'new')"
-                  >
-                    {{ row.right?.new_line ?? '' }}
-                  </td>
-                  <td
-                    class="group/right select-none px-0.5 text-center align-top"
-                    :class="splitCellClasses(row.right, hunkIndex, 'new')"
-                  >
-                    <button
-                      v-if="row.right && row.right.new_line !== undefined"
-                      type="button"
-                      class="inline-flex h-4 w-4 items-center justify-center rounded bg-indigo-500 text-[11px] font-bold leading-none text-white opacity-0 transition group-hover/right:opacity-100 focus:opacity-100 hover:bg-indigo-400"
-                      title="Comment on new line · Shift+click to extend range"
-                      aria-label="Add comment on new line"
-                      @click.stop="openLineComposer(hunkIndex, row.right, 'new', $event.shiftKey)"
-                    >
-                      +
-                    </button>
-                  </td>
-                  <td
-                    class="overflow-x-auto whitespace-pre pr-3 align-top"
-                    :class="splitCellClasses(row.right, hunkIndex, 'new')"
-                    @click="handleSplitCellClick($event, hunkIndex, row.right, 'new')"
-                  >
-                    <template v-if="row.right">
-                      <span class="mr-1 inline-block w-2.5 select-none" :class="row.right.type === 'add' ? 'text-emerald-400' : 'text-slate-600'">{{ row.right.type === 'add' ? '+' : ' ' }}</span>
-                      <!-- highlightLine uses highlight.js escaped output -->
-                      <span v-html="highlightLine(row.right.content, language)"></span>
-                    </template>
+                  <td class="p-0 align-top">
+                    <code
+                      class="diff-code hljs block min-h-[1.2rem] whitespace-pre px-2 py-0.5"
+                      v-html="highlightLine(line.content, displayPath)"
+                    ></code>
                   </td>
                 </tr>
 
                 <tr
                   v-if="
-                    threadsForSplitSide(row.left, 'old').length > 0 ||
-                    threadsForSplitSide(row.right, 'new').length > 0 ||
-                    isComposerAnchorSplit(hunkIndex, row)
+                    line.type !== 'no_newline' &&
+                    (threadsForLine(line).length > 0 || lineIsComposerRow(hunkIndex, lineIndex))
                   "
                 >
-                  <td colspan="6" class="border-y border-slate-800/60 bg-[#0b0f17] px-3 py-2.5">
-                    <div class="max-w-3xl space-y-2.5">
+                  <td colspan="5" class="p-0">
+                    <div class="space-y-2 border-y border-zinc-800/70 bg-zinc-900/25 px-3 py-2.5">
                       <CommentThread
-                        v-for="thread in threadsForSplitSide(row.left, 'old')"
+                        v-for="thread in threadsForLine(line)"
                         :key="thread.id"
                         :thread="thread"
-                        :current-commit-id="currentCommitId"
+                        :current-commit="commit"
                       />
-                      <CommentThread
-                        v-for="thread in threadsForSplitSide(row.right, 'new')"
-                        :key="thread.id"
-                        :thread="thread"
-                        :current-commit-id="currentCommitId"
-                      />
-                      <CommentComposer
-                        v-if="isComposerAnchorSplit(hunkIndex, row) && selection"
-                        :context-label="selectionContextLabel()"
-                        :snippet="selection.snippet"
-                        placeholder="Leave an inline comment (Markdown supported)"
-                        submit-label="Comment"
-                        autofocus
-                        :busy="creatingThread"
-                        @submit="submitLineComment"
-                        @cancel="selection = null"
-                      />
+                      <div v-if="lineIsComposerRow(hunkIndex, lineIndex)" class="space-y-2">
+                        <div class="flex flex-wrap items-center gap-2 text-[11px]">
+                          <span
+                            class="rounded bg-sky-500/15 px-1.5 py-0.5 font-mono text-sky-300 ring-1 ring-inset ring-sky-500/30"
+                          >
+                            {{ selectionLabel }}
+                          </span>
+                          <span class="truncate font-mono text-zinc-500">
+                            {{ selectionPreview }}
+                          </span>
+                          <span class="text-zinc-600">
+                            Shift+Click another line in this hunk to extend
+                          </span>
+                        </div>
+                        <CommentComposer
+                          :key="composerKey"
+                          placeholder="Leave a review comment... (Markdown supported)"
+                          submit-label="Add comment"
+                          :loading="creating"
+                          autofocus
+                          @submit="submitLineComment"
+                          @cancel="closeLineComposer"
+                        />
+                        <p
+                          v-if="createError"
+                          class="rounded-md border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300"
+                        >
+                          {{ createError }}
+                        </p>
+                      </div>
                     </div>
                   </td>
                 </tr>
@@ -721,6 +690,193 @@ function handleSplitCellClick(
           </tbody>
         </table>
       </div>
+
+      <!-- Split diff -->
+      <div v-else class="overflow-x-auto rounded-b-lg">
+        <table class="w-full min-w-max border-collapse font-mono">
+          <tbody>
+            <template v-for="hunkEntry in splitHunks" :key="hunkEntry.hunkIndex">
+              <tr>
+                <td
+                  colspan="6"
+                  class="border-y border-zinc-800/80 bg-zinc-900/70 px-3 py-1 text-[11px] text-zinc-500"
+                >
+                  {{ hunkEntry.hunk.header }}
+                </td>
+              </tr>
+              <template v-for="row in hunkEntry.rows" :key="row.key">
+                <tr v-if="row.note" class="border-t border-zinc-900/50 bg-zinc-900/20">
+                  <td colspan="6" class="px-3 py-0.5 text-[11px] italic text-zinc-500">
+                    \ {{ row.note.line.content }}
+                  </td>
+                </tr>
+
+                <tr
+                  v-else
+                  class="group/line border-t border-zinc-900/50 transition-colors hover:bg-zinc-800/25"
+                >
+                  <!-- Left (old) side -->
+                  <td
+                    v-if="row.left"
+                    class="w-10 min-w-10 select-none px-2 py-0.5 text-right text-[11px] leading-[1.55] text-zinc-600"
+                  >
+                    {{ row.left.line.old_line ?? '' }}
+                  </td>
+                  <td v-else class="w-10 min-w-10 bg-zinc-900/30"></td>
+
+                  <td v-if="row.left" class="w-7 min-w-7 select-none p-0 text-center align-middle">
+                    <button
+                      type="button"
+                      class="inline-flex h-5 w-5 items-center justify-center rounded border border-transparent text-sm font-bold leading-none text-zinc-400 opacity-0 transition-all hover:border-red-500/35 hover:bg-red-500/15 hover:text-red-300 focus:opacity-100 group-hover/line:opacity-100"
+                      :class="isLineInSelection(hunkEntry.hunkIndex, row.left.lineIndex) ? 'opacity-100' : ''"
+                      title="Comment on this line"
+                      @click.stop="openLineComposer(hunkEntry.hunkIndex, row.left.lineIndex, 'old')"
+                    >
+                      +
+                    </button>
+                  </td>
+                  <td v-else class="w-7 min-w-7 bg-zinc-900/30"></td>
+
+                  <td
+                    v-if="row.left"
+                    class="w-1/2 p-0 align-top"
+                    :class="splitCellClass(hunkEntry.hunkIndex, row.left.lineIndex, row.left.line)"
+                    @click="handleLineClick(hunkEntry.hunkIndex, row.left.lineIndex, $event)"
+                  >
+                    <div class="flex min-w-0 items-start">
+                      <span
+                        class="w-4 shrink-0 select-none text-center text-xs leading-[1.55]"
+                        :class="markerClass(row.left.line)"
+                      >
+                        {{ lineMarker(row.left.line) }}
+                      </span>
+                      <code
+                        class="diff-code hljs block min-h-[1.2rem] whitespace-pre px-2 py-0.5"
+                        v-html="highlightLine(row.left.line.content, displayPath)"
+                      ></code>
+                    </div>
+                  </td>
+                  <td v-else class="w-1/2 bg-zinc-900/25 p-0">
+                    <div class="h-5"></div>
+                  </td>
+
+                  <!-- Right (new) side -->
+                  <td
+                    v-if="row.right"
+                    class="w-10 min-w-10 border-l border-zinc-800/70 select-none px-2 py-0.5 text-right text-[11px] leading-[1.55] text-zinc-600"
+                  >
+                    {{ row.right.line.new_line ?? '' }}
+                  </td>
+                  <td v-else class="w-10 min-w-10 border-l border-zinc-800/70 bg-zinc-900/30"></td>
+
+                  <td v-if="row.right" class="w-7 min-w-7 select-none p-0 text-center align-middle">
+                    <button
+                      type="button"
+                      class="inline-flex h-5 w-5 items-center justify-center rounded border border-transparent text-sm font-bold leading-none text-zinc-400 opacity-0 transition-all hover:border-red-500/35 hover:bg-red-500/15 hover:text-red-300 focus:opacity-100 group-hover/line:opacity-100"
+                      :class="isLineInSelection(hunkEntry.hunkIndex, row.right.lineIndex) ? 'opacity-100' : ''"
+                      title="Comment on this line"
+                      @click.stop="openLineComposer(hunkEntry.hunkIndex, row.right.lineIndex, 'new')"
+                    >
+                      +
+                    </button>
+                  </td>
+                  <td v-else class="w-7 min-w-7 bg-zinc-900/30"></td>
+
+                  <td
+                    v-if="row.right"
+                    class="w-1/2 p-0 align-top"
+                    :class="splitCellClass(hunkEntry.hunkIndex, row.right.lineIndex, row.right.line)"
+                    @click="handleLineClick(hunkEntry.hunkIndex, row.right.lineIndex, $event)"
+                  >
+                    <div class="flex min-w-0 items-start">
+                      <span
+                        class="w-4 shrink-0 select-none text-center text-xs leading-[1.55]"
+                        :class="markerClass(row.right.line)"
+                      >
+                        {{ lineMarker(row.right.line) }}
+                      </span>
+                      <code
+                        class="diff-code hljs block min-h-[1.2rem] whitespace-pre px-2 py-0.5"
+                        v-html="highlightLine(row.right.line.content, displayPath)"
+                      ></code>
+                    </div>
+                  </td>
+                  <td v-else class="w-1/2 bg-zinc-900/25 p-0">
+                    <div class="h-5"></div>
+                  </td>
+                </tr>
+
+                <tr
+                  v-if="
+                    !row.note &&
+                    (threadsForRow(row).length > 0 || rowIsComposerRow(hunkEntry.hunkIndex, row))
+                  "
+                >
+                  <td colspan="6" class="p-0">
+                    <div class="space-y-2 border-y border-zinc-800/70 bg-zinc-900/25 px-3 py-2.5">
+                      <CommentThread
+                        v-for="thread in threadsForRow(row)"
+                        :key="thread.id"
+                        :thread="thread"
+                        :current-commit="commit"
+                      />
+                      <div v-if="rowIsComposerRow(hunkEntry.hunkIndex, row)" class="space-y-2">
+                        <div class="flex flex-wrap items-center gap-2 text-[11px]">
+                          <span
+                            class="rounded bg-sky-500/15 px-1.5 py-0.5 font-mono text-sky-300 ring-1 ring-inset ring-sky-500/30"
+                          >
+                            {{ selectionLabel }}
+                          </span>
+                          <span class="truncate font-mono text-zinc-500">
+                            {{ selectionPreview }}
+                          </span>
+                          <span class="text-zinc-600">
+                            Shift+Click another line in this hunk to extend
+                          </span>
+                        </div>
+                        <CommentComposer
+                          :key="composerKey"
+                          placeholder="Leave a review comment... (Markdown supported)"
+                          submit-label="Add comment"
+                          :loading="creating"
+                          autofocus
+                          @submit="submitLineComment"
+                          @cancel="closeLineComposer"
+                        />
+                        <p
+                          v-if="createError"
+                          class="rounded-md border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300"
+                        >
+                          {{ createError }}
+                        </p>
+                      </div>
+                    </div>
+                  </td>
+                </tr>
+              </template>
+            </template>
+          </tbody>
+        </table>
+      </div>
+
+      <!-- Threads whose anchored lines no longer appear in this diff -->
+      <div
+        v-if="orphanThreads.length > 0"
+        class="space-y-2 border-t border-zinc-800 bg-zinc-900/25 px-3 py-3"
+      >
+        <div class="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-wider text-amber-400/80">
+          Other threads on this file
+          <span class="font-normal normal-case text-zinc-500">
+            (anchored lines not present in the current diff)
+          </span>
+        </div>
+        <CommentThread
+          v-for="thread in orphanThreads"
+          :key="thread.id"
+          :thread="thread"
+          :current-commit="commit"
+        />
+      </div>
     </div>
-  </article>
+  </section>
 </template>

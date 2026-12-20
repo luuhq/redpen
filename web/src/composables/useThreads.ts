@@ -163,6 +163,21 @@ function resetThreads(): void {
   unresolvedRepoId.value = null
 }
 
+// Local mutations update the lists optimistically. Invalidate any in-flight
+// fetches so an older response cannot overwrite the newer local state; the
+// corresponding SSE event will trigger a fresh targeted reload.
+function invalidateThreadsFetch(): void {
+  threadsSequence++
+  threadsInFlight = null
+  threadsLoading.value = false
+}
+
+function invalidateUnresolvedFetch(): void {
+  unresolvedSequence++
+  unresolvedInFlight = null
+  unresolvedLoading.value = false
+}
+
 async function createThread(
   repoId: string,
   input: CreateThreadInput,
@@ -176,7 +191,9 @@ async function createThread(
       unresolvedRepoId.value = repoId
       unresolvedThreads.value = upsertThread(unresolvedThreads.value, thread, true)
     }
+    invalidateUnresolvedFetch()
   }
+  invalidateThreadsFetch()
   void useRepos().loadRepos()
   return thread
 }
@@ -194,7 +211,9 @@ async function addReply(
   threads.value = replaceThreadInList(threads.value, updated)
   if (updated.status === 'unresolved') {
     unresolvedThreads.value = replaceThreadInList(unresolvedThreads.value, updated)
+    invalidateUnresolvedFetch()
   }
+  invalidateThreadsFetch()
   return updated
 }
 
@@ -214,6 +233,8 @@ async function setThreadStatus(
     unresolvedRepoId.value = updated.repo_id
     unresolvedThreads.value = upsertThread(unresolvedThreads.value, updated, true)
   }
+  invalidateThreadsFetch()
+  invalidateUnresolvedFetch()
   void useRepos().loadRepos()
   return updated
 }
@@ -222,6 +243,8 @@ async function deleteThread(threadId: string): Promise<void> {
   await apiDeleteThread(threadId)
   threads.value = threads.value.filter((thread) => thread.id !== threadId)
   unresolvedThreads.value = unresolvedThreads.value.filter((thread) => thread.id !== threadId)
+  invalidateThreadsFetch()
+  invalidateUnresolvedFetch()
   void useRepos().loadRepos()
 }
 
@@ -247,6 +270,8 @@ async function updateComment(commentId: string, body: string): Promise<Comment> 
   const updated = await apiUpdateComment(commentId, { body })
   threads.value = updateCommentInList(threads.value, updated)
   unresolvedThreads.value = updateCommentInList(unresolvedThreads.value, updated)
+  invalidateThreadsFetch()
+  invalidateUnresolvedFetch()
   return updated
 }
 
@@ -270,6 +295,8 @@ async function deleteComment(commentId: string): Promise<void> {
   await apiDeleteComment(commentId)
   threads.value = removeCommentFromList(threads.value, commentId)
   unresolvedThreads.value = removeCommentFromList(unresolvedThreads.value, commentId)
+  invalidateThreadsFetch()
+  invalidateUnresolvedFetch()
 }
 
 export function useThreads() {

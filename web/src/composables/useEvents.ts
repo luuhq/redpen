@@ -124,18 +124,25 @@ async function handleEvent(event: SSEEvent): Promise<void> {
   const threads = useThreads()
 
   if (event.type === 'repo_updated') {
+    const previousActiveId = repos.activeRepoId.value
     await repos.loadRepos()
     const repoId = repos.activeRepoId.value
+    if (repoId !== previousActiveId) {
+      // The App's activeRepoId watcher loads the newly selected repository.
+      return
+    }
     const repo = repos.activeRepo.value
     if (!repoId || !repo) {
       commits.resetCommitView()
       threads.resetThreads()
       return
     }
-    await commits.loadCommits(repoId, {
-      revset: commits.revset.value.trim() ? commits.revset.value : repo.default_revset || '',
-      limit: commits.limit.value,
-    })
+    if (!event.repo_id || event.repo_id === repoId) {
+      await commits.loadCommits(repoId, {
+        revset: commits.revset.value.trim() ? commits.revset.value : repo.default_revset || '',
+        limit: commits.limit.value,
+      })
+    }
     return
   }
 

@@ -60,12 +60,12 @@ onUnmounted(() => {
     class="relative z-40 flex h-14 shrink-0 items-center gap-2 border-b border-zinc-800 bg-zinc-950/95 px-3 backdrop-blur sm:gap-3 sm:px-4"
   >
     <div class="flex shrink-0 items-center gap-2">
-      <span
-        class="flex h-7 w-7 items-center justify-center rounded-md bg-gradient-to-br from-red-500 to-rose-700 text-sm font-black text-white shadow-sm shadow-red-900/40"
+      <img
+        src="/redpen-icon.png"
+        alt=""
         aria-hidden="true"
-      >
-        R
-      </span>
+        class="h-7 w-7 rounded-md shadow-sm shadow-red-950/40"
+      />
       <span class="text-base font-semibold tracking-tight text-zinc-100">Redpen</span>
     </div>
 

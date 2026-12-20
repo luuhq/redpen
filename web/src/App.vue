@@ -1,527 +1,337 @@
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import * as api from './api/client'
-import type { CreateRepoRequest, CreateThreadRequest, ThreadWithComments } from './types'
-import { useCommits } from './composables/useCommits'
-import { useEvents } from './composables/useEvents'
-import { useRepos } from './composables/useRepos'
-import { useThreads } from './composables/useThreads'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import AddRepoModal from './components/AddRepoModal.vue'
 import CommitHeader from './components/CommitHeader.vue'
 import CommitList from './components/CommitList.vue'
 import DiffViewer from './components/DiffViewer.vue'
 import TopBar from './components/TopBar.vue'
 import UnresolvedDrawer from './components/UnresolvedDrawer.vue'
+import { useCommits } from './composables/useCommits'
+import { useEvents } from './composables/useEvents'
+import { useRepos } from './composables/useRepos'
+import { useThreads } from './composables/useThreads'
+import type { ThreadWithComments } from './types'
+import { scrollToThread, threadAnchorId } from './utils/dom'
 
-const reposApi = useRepos()
-const commitsApi = useCommits()
-const threadsApi = useThreads()
-const eventsApi = useEvents()
+const { repos, activeRepo, activeRepoId, loadRepos } = useRepos()
+const {
+  commits,
+  selectedCommit,
+  selectedCommitId,
+  selectCommit,
+  loadCommits,
+  resetCommitView,
+  loading: commitsLoading,
+  logError,
+  commitLoading,
+  diffLoading,
+  commitError,
+  diffError,
+  fileSummaries,
+  diffFiles,
+  refreshSelectedCommit,
+} = useCommits()
+const {
+  threads,
+  unresolvedThreads,
+  loadThreads,
+  loadUnresolvedThreads,
+  resetThreads,
+  threadsError,
+} = useThreads()
+const { startEvents, stopEvents } = useEvents()
 
 const addRepoOpen = ref(false)
-const addingRepo = ref(false)
-const addRepoError = ref<string | null>(null)
-
 const drawerOpen = ref(false)
-const commitComposerOpen = ref(false)
-const creatingThread = ref(false)
 const refreshing = ref(false)
-const gitBusy = ref<string | null>(null)
-const jjBusy = ref<string | null>(null)
-const toastError = ref<string | null>(null)
-const toastSuccess = ref<string | null>(null)
-let toastErrorTimer: number | null = null
-let toastSuccessTimer: number | null = null
+const bootstrapped = ref(false)
 
-const diffViewerRef = ref<InstanceType<typeof DiffViewer> | null>(null)
-const activatedRepoId = ref<string | null>(null)
+let initialized = false
 
-async function ensureRepoLoaded(repoId: string | null) {
-  if (activatedRepoId.value === repoId) return
-  activatedRepoId.value = repoId
-  commitComposerOpen.value = false
-  if (!repoId) {
-    commitsApi.resetForRepo(null)
-    threadsApi.resetThreads()
+const unresolvedCount = computed(
+  () => activeRepo.value?.unresolved_count ?? unresolvedThreads.value.length,
+)
+
+const showInitialLoading = computed(
+  () =>
+    !selectedCommit.value &&
+    (commitsLoading.value || commitLoading.value || diffLoading.value),
+)
+
+async function loadRepoView(repoId: string): Promise<void> {
+  resetCommitView()
+  resetThreads()
+  const repo = repos.value.find((candidate) => candidate.id === repoId)
+  if (!repo) return
+  await Promise.all([
+    loadCommits(repoId, { revset: repo.default_revset || '' }),
+    loadUnresolvedThreads(repoId),
+  ])
+  if (activeRepoId.value !== repoId) return
+  if (commits.value.length > 0) {
+    await selectCommit(repoId, commits.value[0].commit_id)
+  }
+}
+
+watch(activeRepoId, async (newId, oldId) => {
+  if (!initialized || newId === oldId) return
+  if (!newId) {
+    resetCommitView()
+    resetThreads()
     return
   }
-  const repo = reposApi.repos.value.find((r) => r.id === repoId) ?? null
-  commitsApi.resetForRepo(repo)
-  threadsApi.resetThreads()
-  await Promise.all([
-    commitsApi.loadLog(repoId),
-    threadsApi.loadUnresolvedThreads(repoId),
-  ])
-}
+  await loadRepoView(newId)
+})
 
-function clearErrorTimer() {
-  if (toastErrorTimer !== null) {
-    window.clearTimeout(toastErrorTimer)
-    toastErrorTimer = null
-  }
-}
+watch(selectedCommitId, (newId, oldId) => {
+  if (!newId || newId === oldId) return
+  const pane = document.getElementById('main-pane')
+  if (pane) pane.scrollTop = 0
+})
 
-function clearSuccessTimer() {
-  if (toastSuccessTimer !== null) {
-    window.clearTimeout(toastSuccessTimer)
-    toastSuccessTimer = null
-  }
-}
-
-function showError(message: string) {
-  clearErrorTimer()
-  clearSuccessTimer()
-  toastSuccess.value = null
-  toastError.value = message
-  toastErrorTimer = window.setTimeout(() => {
-    toastError.value = null
-    toastErrorTimer = null
-  }, 6000)
-}
-
-function showSuccess(output: string) {
-  clearSuccessTimer()
-  clearErrorTimer()
-  toastError.value = null
-  const message = output.trim()
-  toastSuccess.value = message || 'Done'
-  toastSuccessTimer = window.setTimeout(() => {
-    toastSuccess.value = null
-    toastSuccessTimer = null
-  }, 10000)
-}
-
-function dismissError() {
-  toastError.value = null
-  clearErrorTimer()
-}
-
-function dismissSuccess() {
-  toastSuccess.value = null
-  clearSuccessTimer()
-}
-
-function errorText(err: unknown): string {
-  return err instanceof Error ? err.message : String(err)
-}
-
-async function refreshAfterMutation(repoId: string) {
-  await Promise.all([
-    reposApi.loadRepos({ silent: true }),
-    commitsApi.refresh(repoId),
-    threadsApi.loadUnresolvedThreads(repoId),
-  ])
-  const changeId = commitsApi.selectedCommit.value?.change_id
-  if (changeId) {
-    await threadsApi.loadCommitThreads(repoId, changeId)
-  }
-}
-
-async function runGitAction(
-  action: 'fetch' | 'pull' | 'push',
-  run: (repoId: string) => Promise<api.JJWriteResult>,
-) {
-  const repoId = reposApi.activeRepoId.value
-  if (!repoId || gitBusy.value) return
-  gitBusy.value = action
-  try {
-    const result = await run(repoId)
-    showSuccess(result.output ?? '')
-    await refreshAfterMutation(repoId)
-  } catch (err) {
-    showError(errorText(err))
-  } finally {
-    gitBusy.value = null
-  }
-}
-
-function handleGitFetch() {
-  void runGitAction('fetch', (repoId) => api.gitFetch(repoId))
-}
-
-function handleGitPull() {
-  void runGitAction('pull', (repoId) => api.gitPull(repoId))
-}
-
-function handleGitPush() {
-  void runGitAction('push', (repoId) => api.gitPush(repoId))
-}
-
-function handlePushBookmark(bookmark: string) {
-  void runGitAction('push', (repoId) => api.gitPush(repoId, { bookmark }))
-}
-
-function handlePushCommit() {
-  const changeId = commitsApi.selectedCommit.value?.change_id
-  if (!changeId) return
-  void runGitAction('push', (repoId) => api.gitPush(repoId, { change_id: changeId }))
-}
-
-async function runJJAction(
-  action: string,
-  run: (repoId: string) => Promise<api.JJWriteResult>,
-) {
-  const repoId = reposApi.activeRepoId.value
-  if (!repoId || jjBusy.value) return
-  jjBusy.value = action
-  try {
-    const result = await run(repoId)
-    showSuccess(result.output ?? '')
-    await refreshAfterMutation(repoId)
-  } catch (err) {
-    showError(errorText(err))
-  } finally {
-    jjBusy.value = null
-  }
-}
-
-function handleSetBookmark(payload: {
-  name: string
-  revision: string
-  allow_backwards: boolean
-}) {
-  void runJJAction('bookmark', (repoId) => api.setBookmark(repoId, payload))
-}
-
-function handleDeleteBookmark(name: string) {
-  void runJJAction('bookmark', (repoId) => api.deleteBookmark(repoId, name))
-}
-
-function handleSquashCommit(payload: { revision: string; into: string; message: string }) {
-  const body: api.SquashCommitRequest = { revision: payload.revision }
-  if (payload.into) body.into = payload.into
-  if (payload.message) body.message = payload.message
-  void runJJAction('squash', (repoId) => api.squashCommit(repoId, body))
-}
+watch(
+  () => selectedCommit.value?.change_id ?? null,
+  async (changeId) => {
+    const repoId = activeRepoId.value
+    if (!repoId || !changeId) {
+      if (!changeId) resetThreads()
+      return
+    }
+    await loadThreads(repoId, changeId)
+  },
+)
 
 onMounted(async () => {
-  eventsApi.connect()
-  await reposApi.loadRepos()
-  await ensureRepoLoaded(reposApi.activeRepoId.value)
+  await loadRepos()
+  initialized = true
+  bootstrapped.value = true
+  if (activeRepoId.value) {
+    await loadRepoView(activeRepoId.value)
+  }
+  startEvents()
 })
 
 onBeforeUnmount(() => {
-  eventsApi.disconnect()
-  clearErrorTimer()
-  clearSuccessTimer()
+  stopEvents()
 })
 
-// Reload log & unresolved threads whenever active repo changes.
-watch(
-  () => reposApi.activeRepoId.value,
-  (repoId) => {
-    void ensureRepoLoaded(repoId)
-  },
-)
-
-// Load threads anchored to the selected commit's change_id.
-watch(
-  () => [reposApi.activeRepoId.value, commitsApi.selectedCommit.value?.change_id] as const,
-  async ([repoId, changeId]) => {
-    commitComposerOpen.value = false
-    if (!repoId || !changeId) {
-      threadsApi.clearCommitThreads()
-      return
-    }
-    await threadsApi.loadCommitThreads(repoId, changeId)
-  },
-)
-
-// Keep header unresolved/resolved counts synced with loaded threads for this commit.
-watch(
-  () => threadsApi.threads.value,
-  (list) => {
-    if (!commitsApi.selectedCommit.value) return
-    let unresolved = 0
-    let resolved = 0
-    for (const thread of list) {
-      if (thread.status === 'resolved') resolved += 1
-      else unresolved += 1
-    }
-    commitsApi.setUnresolvedCounts(unresolved, resolved)
-  },
-  { deep: true },
-)
-
-async function handleSelectRepo(repoId: string) {
-  reposApi.selectRepo(repoId)
-}
-
-function openAddRepoModal() {
-  addRepoError.value = null
-  addRepoOpen.value = true
-}
-
-async function handleAddRepo(payload: CreateRepoRequest) {
-  if (addingRepo.value) return
-  addingRepo.value = true
-  addRepoError.value = null
-  try {
-    await reposApi.addRepo(payload)
-    addRepoOpen.value = false
-  } catch (err) {
-    addRepoError.value = errorText(err)
-  } finally {
-    addingRepo.value = false
-  }
-}
-
-async function handleRefresh() {
-  const repoId = reposApi.activeRepoId.value
-  if (!repoId || refreshing.value) return
+async function handleRefresh(): Promise<void> {
+  if (refreshing.value) return
   refreshing.value = true
   try {
-    await Promise.all([
-      reposApi.loadRepos({ silent: true }),
-      commitsApi.refresh(repoId),
-      threadsApi.loadUnresolvedThreads(repoId),
-    ])
-    const changeId = commitsApi.selectedCommit.value?.change_id
-    if (changeId) {
-      await threadsApi.loadCommitThreads(repoId, changeId)
+    await loadRepos()
+    const repoId = activeRepoId.value
+    if (!repoId) return
+    await loadCommits(repoId)
+    if (selectedCommitId.value) {
+      await refreshSelectedCommit(repoId)
+      if (selectedCommit.value) {
+        await loadThreads(repoId, selectedCommit.value.change_id)
+      }
+    } else if (commits.value.length > 0) {
+      await selectCommit(repoId, commits.value[0].commit_id)
     }
+    await loadUnresolvedThreads(repoId)
   } finally {
     refreshing.value = false
   }
 }
 
-async function handleSelectCommit(commitId: string) {
-  const repoId = reposApi.activeRepoId.value
-  if (!repoId) return
-  await commitsApi.selectCommit(repoId, commitId)
+function openAddRepo(): void {
+  addRepoOpen.value = true
 }
 
-async function handleNavigateCommit(delta: number) {
-  const repoId = reposApi.activeRepoId.value
-  if (!repoId) return
-  await commitsApi.selectAdjacent(repoId, delta)
+function closeAddRepo(): void {
+  addRepoOpen.value = false
 }
 
-async function handleApplyRevset(revset: string) {
-  const repoId = reposApi.activeRepoId.value
-  if (!repoId) return
-  await commitsApi.applyRevset(repoId, revset)
+function toggleDrawer(): void {
+  drawerOpen.value = !drawerOpen.value
 }
 
-function handleJumpToFile(path: string) {
-  diffViewerRef.value?.scrollToFile(path)
-}
-
-async function handleCreateThread(payload: CreateThreadRequest, onDone: () => void) {
-  const repoId = reposApi.activeRepoId.value
-  if (!repoId || creatingThread.value) return
-  creatingThread.value = true
-  try {
-    await threadsApi.createNewThread(repoId, payload)
-    onDone()
-    void commitsApi.loadLog(repoId, { reloadCommit: false })
-  } catch (err) {
-    showError(errorText(err))
-  } finally {
-    creatingThread.value = false
+async function waitForThreadAnchor(threadId: string, attempts = 8): Promise<void> {
+  for (let i = 0; i < attempts; i++) {
+    if (document.getElementById(threadAnchorId(threadId))) return
+    await new Promise<void>((resolve) => {
+      window.requestAnimationFrame(() => resolve())
+    })
   }
 }
 
-async function handleJumpFromDrawer(thread: ThreadWithComments) {
-  const repoId = reposApi.activeRepoId.value
+async function handleJumpToThread(thread: ThreadWithComments): Promise<void> {
+  const repoId = activeRepoId.value
   if (!repoId) return
   drawerOpen.value = false
-
-  if (commitsApi.selectedCommit.value?.change_id !== thread.change_id) {
-    await commitsApi.selectCommit(repoId, thread.change_id)
-  }
-
+  const targetRef = thread.change_id || thread.commit_id
+  const ok = await selectCommit(repoId, targetRef)
+  if (!ok || !selectedCommit.value) return
+  await loadThreads(repoId, selectedCommit.value.change_id)
   await nextTick()
-  window.setTimeout(() => {
-    diffViewerRef.value?.scrollToThread(
-      thread.file_path,
-      thread.side,
-      thread.start_line ?? undefined,
-    )
-  }, 80)
-}
-
-function openCommitComposer() {
-  commitComposerOpen.value = true
-  void nextTick(() => {
-    document
-      .getElementById('commit-threads-section')
-      ?.scrollIntoView({ behavior: 'smooth', block: 'center' })
-  })
+  await waitForThreadAnchor(thread.id)
+  scrollToThread(thread.id)
 }
 </script>
 
 <template>
-  <div class="flex h-screen flex-col overflow-hidden bg-[#0b0e14] text-slate-200">
+  <div class="flex h-screen flex-col overflow-hidden bg-zinc-950 text-zinc-100">
     <TopBar
-      :repos="reposApi.repos.value"
-      :active-repo="reposApi.activeRepo.value"
-      :unresolved-count="reposApi.totalUnresolved.value"
+      :unresolved-count="unresolvedCount"
       :drawer-open="drawerOpen"
       :refreshing="refreshing"
-      :events-connected="eventsApi.connected.value"
-      :events-reconnecting="eventsApi.reconnecting.value"
-      :git-busy="gitBusy"
-      @select-repo="handleSelectRepo"
-      @open-add-repo="openAddRepoModal"
-      @toggle-drawer="drawerOpen = !drawerOpen"
+      @toggle-drawer="toggleDrawer"
+      @open-add-repo="openAddRepo"
       @refresh="handleRefresh"
-      @git-fetch="handleGitFetch"
-      @git-pull="handleGitPull"
-      @git-push="handleGitPush"
     />
 
-    <!-- Success feedback banner -->
-    <div
-      v-if="toastSuccess"
-      class="flex shrink-0 items-start justify-between gap-4 border-b border-emerald-500/30 bg-emerald-500/10 px-4 py-2 text-xs text-emerald-200"
-      role="status"
-    >
-      <div class="min-w-0">
-        <div class="font-medium">Command completed</div>
-        <pre class="mt-0.5 whitespace-pre-wrap break-words font-mono text-[11px] text-emerald-200/90">{{ toastSuccess }}</pre>
-      </div>
-      <button
-        type="button"
-        class="shrink-0 rounded px-1.5 py-0.5 text-[11px] hover:bg-emerald-500/20"
-        @click="dismissSuccess"
-      >
-        Dismiss
-      </button>
-    </div>
+    <div class="flex min-h-0 flex-1">
+      <!-- Left sidebar: commit log -->
+      <CommitList v-if="repos.length > 0" />
 
-    <!-- Error banner -->
-    <div
-      v-if="toastError"
-      class="flex shrink-0 items-center justify-between gap-4 border-b border-rose-500/35 bg-rose-500/15 px-4 py-2 text-xs text-rose-200"
-      role="alert"
-    >
-      <span class="min-w-0 break-words">{{ toastError }}</span>
-      <button
-        type="button"
-        class="shrink-0 rounded px-1.5 py-0.5 text-[11px] hover:bg-rose-500/20"
-        @click="dismissError"
+      <!-- Main pane -->
+      <main
+        id="main-pane"
+        class="min-w-0 flex-1 overflow-y-auto bg-zinc-950"
       >
-        Dismiss
-      </button>
-    </div>
+        <!-- No repositories registered yet -->
+        <div
+          v-if="bootstrapped && repos.length === 0"
+          class="flex h-full items-center justify-center p-6"
+        >
+          <div class="w-full max-w-md rounded-2xl border border-zinc-800 bg-zinc-900/40 p-8 text-center shadow-xl shadow-black/20">
+            <span class="mx-auto flex h-12 w-12 items-center justify-center rounded-xl bg-gradient-to-br from-red-500 to-rose-700 text-lg font-black text-white shadow-lg shadow-red-900/40">
+              R
+            </span>
+            <h1 class="mt-4 text-lg font-semibold tracking-tight text-zinc-100">
+              Review Jujutsu commits with Redpen
+            </h1>
+            <p class="mt-2 text-sm leading-relaxed text-zinc-400">
+              No repositories are registered yet. Add your first server-side JJ repository to browse its commit log, inspect diffs, and leave inline comments that AI agents can read and resolve over MCP.
+            </p>
+            <button
+              type="button"
+              class="mt-5 inline-flex items-center gap-2 rounded-lg bg-red-600 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-red-500"
+              @click="openAddRepo"
+            >
+              <svg class="h-4 w-4" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+                <path
+                  fill-rule="evenodd"
+                  d="M10 3a1 1 0 011 1v5h5a1 1 0 110 2h-5v5a1 1 0 11-2 0v-5H4a1 1 0 110-2h5V4a1 1 0 011-1z"
+                  clip-rule="evenodd"
+                />
+              </svg>
+              Add your first repository
+            </button>
+            <p class="mt-4 font-mono text-[11px] text-zinc-600">
+              Example: /home/luu/repos/myproj
+            </p>
+          </div>
+        </div>
 
-    <!-- Empty state: no repos registered -->
-    <main
-      v-if="reposApi.loaded.value && reposApi.repos.value.length === 0"
-      class="flex flex-1 items-center justify-center p-6"
-    >
-      <div class="max-w-md rounded-xl border border-slate-800/80 bg-[#10141e] p-8 text-center shadow-xl shadow-black/25">
-        <div class="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-xl bg-indigo-500/15 text-indigo-300 ring-1 ring-inset ring-indigo-500/30">
-          <svg class="h-6 w-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
-            <path stroke-linecap="round" stroke-linejoin="round" d="M3 7v10a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-6l-2-2H5a2 2 0 0 0-2 2Z" />
+        <!-- Repository path missing warning -->
+        <div
+          v-else-if="activeRepo && !activeRepo.exists"
+          class="m-4 rounded-lg border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs text-amber-200"
+        >
+          Repository path
+          <code class="font-mono text-amber-100">{{ activeRepo.path }}</code>
+          does not exist on the server anymore. Re-add the repository or restore the path.
+        </div>
+
+        <!-- Loading a repository/commit for the first time -->
+        <div
+          v-if="activeRepo && !selectedCommit && showInitialLoading"
+          class="flex h-full flex-col items-center justify-center gap-3 p-8 text-center"
+        >
+          <svg class="h-6 w-6 animate-spin text-red-400" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4" />
+            <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z" />
           </svg>
+          <p class="text-xs text-zinc-500">Loading commit history...</p>
         </div>
-        <h1 class="text-base font-semibold text-slate-100">Welcome to Redpen</h1>
-        <p class="mt-2 text-xs leading-relaxed text-slate-400">
-          Browse Jujutsu commit logs and diffs in your browser, leave inline review comments, and collaborate with AI agents via MCP.
-        </p>
-        <button
-          type="button"
-          class="mt-5 rounded-md bg-indigo-500 px-4 py-2 text-xs font-semibold text-white transition hover:bg-indigo-400"
-          @click="openAddRepoModal"
-        >
-          + Add your first JJ repository
-        </button>
-      </div>
-    </main>
 
-    <!-- Main workspace -->
-    <div v-else class="flex min-h-0 flex-1 overflow-hidden">
-      <CommitList
-        :commits="commitsApi.commits.value"
-        :selected-commit-id="commitsApi.selectedCommitId.value"
-        :revset="commitsApi.revset.value"
-        :loading="commitsApi.loadingLog.value"
-        :error="commitsApi.logError.value"
-        @select-commit="handleSelectCommit"
-        @apply-revset="handleApplyRevset"
-        @navigate="handleNavigateCommit"
-      />
-
-      <main class="min-w-0 flex-1 overflow-y-auto scroll-smooth">
+        <!-- No selected commit / errors / empty repo -->
         <div
-          v-if="commitsApi.loadingCommit.value && !commitsApi.selectedCommit.value"
-          class="space-y-4 p-6"
+          v-else-if="activeRepo && !selectedCommit && bootstrapped"
+          class="flex h-full items-center justify-center p-6"
         >
-          <div class="h-28 animate-pulse rounded-lg border border-slate-800/60 bg-slate-800/25"></div>
-          <div class="h-64 animate-pulse rounded-lg border border-slate-800/60 bg-slate-800/25"></div>
+          <div class="w-full max-w-md rounded-xl border border-zinc-800 bg-zinc-900/30 p-6 text-center">
+            <template v-if="commitError">
+              <div class="mx-auto flex h-10 w-10 items-center justify-center rounded-full bg-rose-500/10 text-rose-400">
+                <svg class="h-5 w-5" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+                  <path
+                    fill-rule="evenodd"
+                    d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-8-4a.75.75 0 01.75.75v3.5a.75.75 0 01-1.5 0v-3.5A.75.75 0 0110 6zm0 8a1 1 0 100-2 1 1 0 000 2z"
+                    clip-rule="evenodd"
+                  />
+                </svg>
+              </div>
+              <p class="mt-3 text-sm font-medium text-zinc-200">Could not load commit</p>
+              <p class="mt-1 break-words text-xs text-rose-300/90">{{ commitError }}</p>
+            </template>
+            <template v-else-if="logError">
+              <p class="text-sm font-medium text-rose-200">Could not load the commit log</p>
+              <p class="mt-1 break-words text-xs text-rose-300/90">{{ logError }}</p>
+            </template>
+            <template v-else-if="!commitsLoading">
+              <svg class="mx-auto h-8 w-8 text-zinc-700" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+                <path
+                  fill-rule="evenodd"
+                  d="M3 5a2 2 0 012-2h10a2 2 0 012 2v10a2 2 0 01-2 2H5a2 2 0 01-2-2V5zm3 1a1 1 0 000 2h8a1 1 0 100-2H6zm0 4a1 1 0 100 2h5a1 1 0 100-2H6z"
+                  clip-rule="evenodd"
+                />
+              </svg>
+              <p class="mt-3 text-sm font-medium text-zinc-300">No commits to show</p>
+              <p class="mt-1 text-xs text-zinc-500">
+                Try a different revset filter in the sidebar, or make a commit in this repository.
+              </p>
+            </template>
+          </div>
         </div>
 
-        <div
-          v-else-if="commitsApi.commitError.value"
-          class="m-6 rounded-lg border border-rose-500/35 bg-rose-500/10 p-4 text-xs text-rose-200"
-        >
-          <p class="font-medium">Failed to load commit</p>
-          <p class="mt-1 font-mono text-[11px] text-rose-300/90 break-words">
-            {{ commitsApi.commitError.value }}
-          </p>
-        </div>
-
-        <template v-else-if="commitsApi.selectedCommit.value">
+        <!-- Selected commit view -->
+        <template v-else-if="selectedCommit">
           <CommitHeader
-            :commit="commitsApi.selectedCommit.value"
-            :files="commitsApi.commitFiles.value"
-            :unresolved-count="commitsApi.unresolvedCount.value"
-            :resolved-count="commitsApi.resolvedCount.value"
-            :busy="Boolean(jjBusy || gitBusy)"
-            @select-parent="handleSelectCommit"
-            @jump-to-file="handleJumpToFile"
-            @comment-commit="openCommitComposer"
-            @set-bookmark="handleSetBookmark"
-            @delete-bookmark="handleDeleteBookmark"
-            @squash-commit="handleSquashCommit"
-            @push-bookmark="handlePushBookmark"
-            @push-commit="handlePushCommit"
+            :commit="selectedCommit"
+            :files="fileSummaries"
+            :threads="threads"
           />
 
+          <div
+            v-if="threadsError"
+            class="mx-3 mt-3 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200 sm:mx-4"
+            role="alert"
+          >
+            Could not load comments for this commit: {{ threadsError }}
+          </div>
+
           <DiffViewer
-            ref="diffViewerRef"
-            :commit="commitsApi.selectedCommit.value"
-            :files="commitsApi.diffFiles.value"
-            :threads="threadsApi.threads.value"
-            :view-mode="commitsApi.viewMode.value"
-            :show-resolved="commitsApi.showResolved.value"
-            :loading="commitsApi.loadingDiff.value"
-            :error="commitsApi.diffError.value"
-            :creating-thread="creatingThread"
-            :commit-composer-open="commitComposerOpen"
-            @update:view-mode="commitsApi.setViewMode"
-            @update:show-resolved="commitsApi.setShowResolved"
-            @create-thread="handleCreateThread"
-            @close-commit-composer="commitComposerOpen = false"
+            :files="diffFiles"
+            :threads="threads"
+            :commit="selectedCommit"
+            :loading="diffLoading"
+            :error="diffError"
           />
         </template>
 
+        <!-- Bootstrapping before first repo load resolves -->
         <div
-          v-else
-          class="flex h-full items-center justify-center p-6 text-xs text-slate-500"
+          v-else-if="!bootstrapped"
+          class="flex h-full items-center justify-center p-8"
         >
-          Select a commit from the sidebar to review its diff.
+          <svg class="h-6 w-6 animate-spin text-red-400" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4" />
+            <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z" />
+          </svg>
         </div>
       </main>
     </div>
 
-    <AddRepoModal
-      :open="addRepoOpen"
-      :busy="addingRepo"
-      :error="addRepoError"
-      @close="addRepoOpen = false"
-      @submit="handleAddRepo"
-    />
-
     <UnresolvedDrawer
       :open="drawerOpen"
-      :threads="threadsApi.unresolvedThreads.value"
-      :loading="threadsApi.loadingUnresolved.value"
-      :error="threadsApi.unresolvedError.value"
       @close="drawerOpen = false"
-      @jump="handleJumpFromDrawer"
+      @jump="handleJumpToThread"
     />
+
+    <AddRepoModal :open="addRepoOpen" @close="closeAddRepo" />
   </div>
 </template>

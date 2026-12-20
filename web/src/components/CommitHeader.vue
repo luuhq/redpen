@@ -18,7 +18,7 @@ const props = defineProps<{
 }>()
 
 const { activeRepoId } = useRepos()
-const { selectCommit } = useCommits()
+const { selectCommit, showResolved } = useCommits()
 const { createThread } = useThreads()
 
 const copiedField = ref<'change' | 'commit' | null>(null)
@@ -30,9 +30,13 @@ const createError = ref<string | null>(null)
 
 const description = computed(() => (props.commit.description || '').trim())
 const commitThreads = computed(() =>
-  props.threads.filter(
-    (thread) => thread.side === 'commit' || (!thread.file_path && thread.start_line == null),
-  ),
+  props.threads.filter((thread) => {
+    const isCommitThread =
+      thread.side === 'commit' || (!thread.file_path && thread.start_line == null)
+    if (!isCommitThread) return false
+    if (!showResolved.value && thread.status === 'resolved') return false
+    return true
+  }),
 )
 
 async function copyField(field: 'change' | 'commit', value: string): Promise<void> {
@@ -162,7 +166,7 @@ onUnmounted(() => {
             <span class="text-zinc-500">commit</span>
             <button
               type="button"
-              class="group inline-flex max-w-full items-center gap-1.5 rounded border border-zinc-800 bg-zinc-900/70 px-1.5 py-0.61 font-mono text-[11px] text-zinc-300 transition-colors hover:border-sky-500/40 hover:bg-sky-500/10"
+              class="group inline-flex max-w-full items-center gap-1.5 rounded border border-zinc-800 bg-zinc-900/70 px-1.5 py-0.5 font-mono text-[11px] text-zinc-300 transition-colors hover:border-sky-500/40 hover:bg-sky-500/10"
               :title="`Click to copy commit ID: ${commit.commit_id}`"
               @click="copyField('commit', commit.commit_id)"
             >

@@ -1,391 +1,142 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
-import type {
-  Commit,
-  CreateThreadRequest,
-  DiffFile,
-  ThreadWithComments,
-  ViewMode,
-} from '../types'
-import { diffFileDomId, diffLineDomId } from '../lib/format'
-import CommentComposer from './CommentComposer.vue'
+import { computed, ref, watch } from 'vue'
+import type { DiffViewMode } from '../composables/useCommits'
+import { useCommits } from '../composables/useCommits'
+import type { Commit, DiffFile, ThreadWithComments } from '../types'
 import CommentThread from './CommentThread.vue'
 import DiffFileCard from './DiffFileCard.vue'
 
 const props = defineProps<{
-  commit: Commit
   files: DiffFile[]
   threads: ThreadWithComments[]
-  viewMode: ViewMode
-  showResolved: boolean
-  loading?: boolean
-  error?: string | null
-  creatingThread?: boolean
-  commitComposerOpen?: boolean
+  commit: Commit
+  loading: boolean
+  error: string | null
 }>()
 
-const emit = defineEmits<{
-  'update:viewMode': [mode: ViewMode]
-  'update:view-mode': [mode: ViewMode]
-  'update:showResolved': [value: boolean]
-  'update:show-resolved': [value: boolean]
-  'create-thread': [payload: CreateThreadRequest, onDone: () => void]
-  'close-commit-composer': []
-}>()
+const { viewMode, showResolved } = useCommits()
 
-const collapsed = ref<Record<string, boolean>>({})
-const highlightedLineKey = ref<string | null>(null)
-let highlightTimer: number | null = null
-
-function clearHighlight() {
-  highlightedLineKey.value = null
-  if (highlightTimer !== null) {
-    window.clearTimeout(highlightTimer)
-    highlightTimer = null
-  }
-}
-
-function flashLine(key: string) {
-  clearHighlight()
-  highlightedLineKey.value = key
-  highlightTimer = window.setTimeout(() => {
-    highlightedLineKey.value = null
-    highlightTimer = null
-  }, 2200)
-}
-
-onBeforeUnmount(() => {
-  if (highlightTimer !== null) window.clearTimeout(highlightTimer)
-})
+const collapsedFiles = ref<Set<string>>(new Set())
 
 watch(
   () => props.commit.commit_id,
   () => {
-    collapsed.value = {}
-    clearHighlight()
+    collapsedFiles.value = new Set()
   },
 )
 
-function updateViewMode(mode: ViewMode) {
-  emit('update:viewMode', mode)
-  emit('update:view-mode', mode)
+function fileKey(file: DiffFile, index: number): string {
+  return `${index}:${file.old_path}->${file.new_path}`
 }
 
-function updateShowResolved(value: boolean) {
-  emit('update:showResolved', value)
-  emit('update:show-resolved', value)
+function setViewMode(mode: DiffViewMode): void {
+  viewMode.value = mode
 }
 
-interface FileEntry {
-  file: DiffFile
-  path: string
-  key: string
+function onShowResolvedChange(event: Event): void {
+  const target = event.target as HTMLInputElement
+  showResolved.value = target.checked
 }
 
-const entries = computed<FileEntry[]>(() =>
-  props.files.map((file, index) => {
-    const path = file.new_path || file.old_path || '(unknown file)'
-    return { file, path, key: `${path}#${index}` }
-  }),
-)
-
-function fileMatchesPath(entry: FileEntry, path: string): boolean {
-  return (
-    entry.path === path ||
-    entry.file.new_path === path ||
-    entry.file.old_path === path
-  )
-}
-
-function threadsForEntry(entry: FileEntry): ThreadWithComments[] {
-  return props.threads.filter((thread) => {
-    if (thread.side === 'commit') return false
-    return (
-      thread.file_path === entry.path ||
-      (entry.file.new_path !== '' && thread.file_path === entry.file.new_path) ||
-      (entry.file.old_path !== '' && thread.file_path === entry.file.old_path)
-    )
-  })
-}
-
-function threadIsRendered(thread: ThreadWithComments): boolean {
-  if (thread.side === 'commit') return true
-  const matchingEntries = entries.value.filter((entry) =>
-    fileMatchesPath(entry, thread.file_path),
-  )
-  if (matchingEntries.length === 0) return false
-  if (thread.side === 'file' || !thread.start_line) return true
-  const anchor = thread.end_line ?? thread.start_line
-  for (const entry of matchingEntries) {
-    for (const hunk of entry.file.hunks) {
-      for (const line of hunk.lines) {
-        if (line.type === 'no_newline') continue
-        if (thread.side === 'old') {
-          if (line.old_line === anchor && line.type !== 'add') return true
-        } else if (line.new_line === anchor && line.type !== 'delete') {
-          return true
-        }
-      }
-    }
-  }
-  return false
-}
-
-const orphanThreads = computed(() =>
-  props.threads.filter(
-    (thread) =>
-      thread.side !== 'commit' &&
-      (props.showResolved || thread.status !== 'resolved') &&
-      !threadIsRendered(thread),
-  ),
-)
-
-const commitThreads = computed(() =>
-  props.threads.filter(
-    (thread) =>
-      thread.side === 'commit' &&
-      (props.showResolved || thread.status !== 'resolved'),
-  ),
-)
-
-const hasAnyContent = computed(
-  () =>
-    entries.value.length > 0 ||
-    commitThreads.value.length > 0 ||
-    orphanThreads.value.length > 0 ||
-    !!props.commitComposerOpen,
-)
-
-function isCollapsed(key: string): boolean {
-  return collapsed.value[key] === true
-}
-
-function toggleCollapse(key: string) {
-  collapsed.value = {
-    ...collapsed.value,
-    [key]: !collapsed.value[key],
-  }
-}
-
-function collapseAll() {
-  const next: Record<string, boolean> = {}
-  for (const entry of entries.value) next[entry.key] = true
-  collapsed.value = next
-}
-
-function expandAll() {
-  collapsed.value = {}
-}
-
-function expandPaths(path: string) {
-  const next = { ...collapsed.value }
-  let changed = false
-  for (const entry of entries.value) {
-    if (fileMatchesPath(entry, path) && next[entry.key]) {
-      next[entry.key] = false
-      changed = true
-    }
-  }
-  if (changed) collapsed.value = next
-}
-
-function submitCommitComment(body: string) {
-  const payload: CreateThreadRequest = {
-    change_id: props.commit.change_id,
-    commit_id: props.commit.commit_id,
-    file_path: '',
-    side: 'commit',
-    start_line: null,
-    end_line: null,
-    line_snippet: '',
-    body,
-    author_type: 'user',
-    author_name: 'user',
-  }
-  emit('create-thread', payload, () => {
-    emit('close-commit-composer')
-  })
-}
-
-function forwardCreateThread(
-  payload: CreateThreadRequest,
-  onDone: () => void,
-) {
-  emit('create-thread', payload, onDone)
-}
-
-async function scrollToFileElement(path: string) {
-  const el = document.getElementById(diffFileDomId(path))
-  if (el) {
-    el.scrollIntoView({ behavior: 'smooth', block: 'start' })
-  }
-}
-
-async function scrollToFile(path: string): Promise<void> {
-  expandPaths(path)
-  await nextTick()
-  await scrollToFileElement(path)
-}
-
-async function scrollToCommitSection(): Promise<void> {
-  await nextTick()
-  const el = document.getElementById('commit-threads-section')
-  if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' })
-}
-
-async function scrollToThread(
-  filePath: string,
-  side: string,
-  startLine?: number,
-): Promise<void> {
-  if (!filePath || side === 'commit') {
-    await scrollToCommitSection()
-    return
-  }
-
-  expandPaths(filePath)
-  await nextTick()
-
-  if (side === 'file' || startLine === undefined || startLine === null) {
-    await scrollToFileElement(filePath)
-    return
-  }
-
-  const candidateSides: Array<'new' | 'old'> =
-    side === 'old' ? ['old', 'new'] : ['new', 'old']
-  let target: HTMLElement | null = null
-  let resolvedSide: 'new' | 'old' = side === 'old' ? 'old' : 'new'
-  for (const candidate of candidateSides) {
-    const el = document.getElementById(
-      diffLineDomId(filePath, candidate, startLine),
-    )
-    if (el) {
-      target = el
-      resolvedSide = candidate
-      break
-    }
-  }
-
-  if (target) {
-    flashLine(`${resolvedSide}:${startLine}`)
-    target.scrollIntoView({ behavior: 'smooth', block: 'center' })
+function toggleFile(key: string): void {
+  const next = new Set(collapsedFiles.value)
+  if (next.has(key)) {
+    next.delete(key)
   } else {
-    await scrollToFileElement(filePath)
+    next.add(key)
   }
+  collapsedFiles.value = next
 }
 
-defineExpose({
-  scrollToFile,
-  scrollToThread,
-  scrollToCommitSection,
+function collapseAll(): void {
+  collapsedFiles.value = new Set(props.files.map((file, index) => fileKey(file, index)))
+}
+
+function expandAll(): void {
+  collapsedFiles.value = new Set()
+}
+
+const unmatchedGroups = computed(() => {
+  const paths = new Set<string>()
+  for (const file of props.files) {
+    if (file.new_path) paths.add(file.new_path)
+    if (file.old_path) paths.add(file.old_path)
+  }
+  const map = new Map<string, ThreadWithComments[]>()
+  for (const thread of props.threads) {
+    if (thread.side === 'commit') continue
+    if (!thread.file_path) continue
+    if (!showResolved.value && thread.status === 'resolved') continue
+    if (paths.has(thread.file_path)) continue
+    const existing = map.get(thread.file_path)
+    if (existing) {
+      existing.push(thread)
+    } else {
+      map.set(thread.file_path, [thread])
+    }
+  }
+  return Array.from(map.entries()).map(([filePath, threads]) => ({ filePath, threads }))
 })
 </script>
 
 <template>
-  <div class="space-y-3 px-4 pb-10 pt-3 sm:px-6">
-    <!-- Commit-level threads and composer -->
-    <section
-      v-if="commitThreads.length > 0 || commitComposerOpen"
-      id="commit-threads-section"
-      class="space-y-2.5 rounded-lg border border-slate-800/80 bg-[#0d1119] p-3"
-    >
-      <div
-        class="text-[10px] font-semibold uppercase tracking-wider text-slate-500"
-      >
-        Commit comments
-      </div>
-      <div class="max-w-4xl space-y-2.5">
-        <CommentThread
-          v-for="thread in commitThreads"
-          :key="thread.id"
-          :thread="thread"
-          :current-commit-id="commit.commit_id"
-        />
-        <CommentComposer
-          v-if="commitComposerOpen"
-          :context-label="`Comment on commit ${commit.change_id_short || commit.change_id.slice(0, 8)}`"
-          placeholder="Leave a comment on this commit (Markdown supported)"
-          submit-label="Comment on commit"
-          autofocus
-          :busy="creatingThread"
-          @submit="submitCommitComment"
-          @cancel="emit('close-commit-composer')"
-        />
-      </div>
-    </section>
-
-    <!-- Diff controls -->
+  <div class="min-h-0">
+    <!-- Diff controls bar -->
     <div
-      class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800/70 bg-[#10151f]/90 px-3 py-2"
+      class="sticky top-0 z-30 flex h-12 items-center gap-2 border-b border-zinc-800 bg-zinc-950/95 px-3 backdrop-blur sm:gap-3 sm:px-4"
     >
-      <div class="flex flex-wrap items-center gap-2">
-        <div
-          class="inline-flex overflow-hidden rounded-md border border-slate-700/70 bg-[#0b0e14] text-xs"
-        >
-          <button
-            type="button"
-            class="px-2.5 py-1 font-medium transition"
-            :class="
-              viewMode === 'unified'
-                ? 'bg-indigo-500 text-white'
-                : 'text-slate-400 hover:text-slate-200'
-            "
-            @click="updateViewMode('unified')"
-          >
-            Unified
-          </button>
-          <button
-            type="button"
-            class="border-l border-slate-700/70 px-2.5 py-1 font-medium transition"
-            :class="
-              viewMode === 'split'
-                ? 'bg-indigo-500 text-white'
-                : 'text-slate-400 hover:text-slate-200'
-            "
-            @click="updateViewMode('split')"
-          >
-            Split
-          </button>
-        </div>
-
+      <div class="inline-flex items-center rounded-md border border-zinc-800 bg-zinc-900 p-0.5">
         <button
           type="button"
-          class="inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium transition"
+          class="rounded px-2.5 py-1 text-[11px] font-medium transition-colors"
           :class="
-            showResolved
-              ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-200'
-              : 'border-slate-700/70 text-slate-400 hover:text-slate-200'
+            viewMode === 'unified'
+              ? 'bg-zinc-700/80 text-zinc-100 shadow-sm'
+              : 'text-zinc-400 hover:text-zinc-200'
           "
-          :aria-pressed="showResolved"
-          @click="updateShowResolved(!showResolved)"
+          @click="setViewMode('unified')"
         >
-          <span
-            class="inline-block h-1.5 w-1.5 rounded-full"
-            :class="showResolved ? 'bg-emerald-400' : 'bg-slate-600'"
-          ></span>
-          Show resolved
+          Unified
+        </button>
+        <button
+          type="button"
+          class="rounded px-2.5 py-1 text-[11px] font-medium transition-colors"
+          :class="
+            viewMode === 'split'
+              ? 'bg-zinc-700/80 text-zinc-100 shadow-sm'
+              : 'text-zinc-400 hover:text-zinc-200'
+          "
+          @click="setViewMode('split')"
+        >
+          Split
         </button>
       </div>
 
-      <div class="flex items-center gap-1.5">
-        <span
-          v-if="loading"
-          class="mr-1 animate-pulse text-[11px] text-slate-500"
-        >
-          Updating diff…
-        </span>
+      <label
+        class="inline-flex cursor-pointer select-none items-center gap-1.5 rounded-md px-1.5 py-1 text-[11px] text-zinc-300 hover:bg-zinc-900"
+      >
+        <input
+          type="checkbox"
+          class="h-3.5 w-3.5 rounded border-zinc-600 bg-zinc-900 accent-red-500"
+          :checked="showResolved"
+          @change="onShowResolvedChange"
+        />
+        Show resolved
+      </label>
+
+      <div class="ml-auto flex items-center gap-1.5">
         <button
           type="button"
-          class="rounded-md border border-slate-700/70 px-2 py-1 text-[11px] text-slate-300 transition hover:bg-slate-800/70 disabled:opacity-40"
-          :disabled="entries.length === 0"
+          class="rounded-md border border-zinc-800 bg-zinc-900 px-2 py-1 text-[11px] font-medium text-zinc-300 transition-colors hover:border-zinc-700 hover:bg-zinc-800 disabled:opacity-40"
+          :disabled="files.length === 0"
           @click="collapseAll"
         >
           Collapse all
         </button>
         <button
           type="button"
-          class="rounded-md border border-slate-700/70 px-2 py-1 text-[11px] text-slate-300 transition hover:bg-slate-800/70 disabled:opacity-40"
-          :disabled="entries.length === 0"
+          class="rounded-md border border-zinc-800 bg-zinc-900 px-2 py-1 text-[11px] font-medium text-zinc-300 transition-colors hover:border-zinc-700 hover:bg-zinc-800 disabled:opacity-40"
+          :disabled="files.length === 0"
           @click="expandAll"
         >
           Expand all
@@ -393,70 +144,74 @@ defineExpose({
       </div>
     </div>
 
-    <div
-      v-if="error"
-      class="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-200"
-    >
-      {{ error }}
-    </div>
-
-    <div
-      v-if="loading && files.length === 0"
-      class="space-y-2 rounded-xl border border-slate-800/70 bg-[#0f141d] p-4"
-    >
-      <div class="h-4 w-1/3 animate-pulse rounded bg-slate-800"></div>
-      <div class="h-3 w-2/3 animate-pulse rounded bg-slate-800/70"></div>
-      <div class="h-3 w-1/2 animate-pulse rounded bg-slate-800/70"></div>
-    </div>
-
-    <div
-      v-else-if="!loading && !hasAnyContent"
-      class="rounded-xl border border-dashed border-slate-800 bg-[#0f141d]/60 px-4 py-10 text-center"
-    >
-      <p class="text-sm font-medium text-slate-300">No changes in this commit</p>
-      <p class="mt-1 text-xs text-slate-500">
-        This commit is empty relative to its parent(s). You can still comment on
-        the commit above.
-      </p>
-    </div>
-
-    <template v-else>
-      <div class="space-y-3">
-        <DiffFileCard
-          v-for="entry in entries"
-          :key="entry.key"
-          :file="entry.file"
-          :view-mode="viewMode"
-          :collapsed="isCollapsed(entry.key)"
-          :current-commit-id="commit.commit_id"
-          :current-change-id="commit.change_id"
-          :threads="threadsForEntry(entry)"
-          :show-resolved="showResolved"
-          :highlighted-line-key="highlightedLineKey"
-          :creating-thread="creatingThread"
-          @toggle-collapse="toggleCollapse(entry.key)"
-          @create-thread="forwardCreateThread"
-        />
+    <div class="space-y-4 p-3 sm:p-4 lg:p-5">
+      <div
+        v-if="loading"
+        class="flex items-center gap-2 rounded-lg border border-zinc-800 bg-zinc-900/40 px-3 py-2 text-xs text-zinc-400"
+      >
+        <svg class="h-3.5 w-3.5 animate-spin" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4" />
+          <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z" />
+        </svg>
+        Loading diff...
       </div>
 
       <div
-        v-if="orphanThreads.length > 0"
-        class="rounded-lg border border-slate-800/80 bg-[#0d1119] p-3"
+        v-if="error"
+        class="rounded-lg border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-xs text-rose-200"
+        role="alert"
       >
-        <div
-          class="mb-2 text-[10px] font-semibold uppercase tracking-wider text-slate-500"
-        >
-          Threads anchored to lines not visible in this diff
-        </div>
-        <div class="max-w-4xl space-y-2.5">
+        <div class="font-semibold">Could not load diff</div>
+        <div class="mt-1 break-words text-rose-300/90">{{ error }}</div>
+      </div>
+
+      <div
+        v-if="!loading && !error && files.length === 0"
+        class="flex flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-zinc-800 bg-zinc-900/20 px-6 py-12 text-center"
+      >
+        <svg class="h-8 w-8 text-zinc-700" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+          <path
+            fill-rule="evenodd"
+            d="M4 4a2 2 0 012-2h4l2 2h2a2 2 0 012 2v8a2 2 0 01-2 2H6a2 2 0 01-2-2V4zm3 5a1 1 0 011-1h4a1 1 0 110 2H8a1 1 0 01-1-1zm1 3a1 1 0 100 2h2a1 1 0 100-2H8z"
+            clip-rule="evenodd"
+          />
+        </svg>
+        <p class="text-sm font-medium text-zinc-300">No changes in this commit</p>
+        <p class="max-w-sm text-xs text-zinc-500">
+          This commit is empty or its diff has no file changes. You can still leave a commit-level comment above.
+        </p>
+      </div>
+
+      <template v-for="(file, index) in files" :key="fileKey(file, index)">
+        <DiffFileCard
+          :file="file"
+          :threads="threads"
+          :commit="commit"
+          :view-mode="viewMode"
+          :show-resolved="showResolved"
+          :collapsed="collapsedFiles.has(fileKey(file, index))"
+          @toggle-collapse="toggleFile(fileKey(file, index))"
+        />
+      </template>
+
+      <!-- Threads anchored to paths that are not part of this diff -->
+      <section
+        v-if="unmatchedGroups.length > 0"
+        class="space-y-3 rounded-lg border border-amber-500/20 bg-amber-500/[0.03] p-3"
+      >
+        <h3 class="text-[11px] font-semibold uppercase tracking-wider text-amber-400/80">
+          Threads on files not in this diff
+        </h3>
+        <div v-for="group in unmatchedGroups" :key="group.filePath" class="space-y-2">
+          <div class="font-mono text-[11px] text-zinc-400">{{ group.filePath }}</div>
           <CommentThread
-            v-for="thread in orphanThreads"
+            v-for="thread in group.threads"
             :key="thread.id"
             :thread="thread"
-            :current-commit-id="commit.commit_id"
+            :current-commit="commit"
           />
         </div>
-      </div>
-    </template>
+      </section>
+    </div>
   </div>
 </template>
