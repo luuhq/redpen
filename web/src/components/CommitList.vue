@@ -4,6 +4,11 @@ import { getErrorMessage } from '../api/client'
 import { useCommits } from '../composables/useCommits'
 import { useRepos } from '../composables/useRepos'
 import type { Commit } from '../types'
+import {
+  buildCommitGraph,
+  type CommitGraphEdge,
+  type CommitGraphRow,
+} from '../utils/commitGraph'
 import { formatRelativeTime } from '../utils/time'
 
 const { activeRepo, activeRepoId } = useRepos()
@@ -172,6 +177,65 @@ watch(revset, (value) => {
 const placeholderRevset = computed(
   () => activeRepo.value?.default_revset || 'ancestors(@ | heads(all()), 50)',
 )
+
+const LANE_WIDTH = 14
+const LANE_COLORS = [
+  '#fb7185',
+  '#60a5fa',
+  '#34d399',
+  '#fbbf24',
+  '#c084fc',
+  '#22d3ee',
+  '#f97316',
+  '#a3e635',
+]
+const emptyGraphRow: CommitGraphRow = {
+  commitId: '',
+  nodeLane: 0,
+  laneCount: 1,
+  incoming: [],
+  outgoing: [],
+  through: [],
+}
+
+const commitGraph = computed(() => buildCommitGraph(commits.value))
+const commitGraphWidth = computed(
+  () => Math.max(1, commitGraph.value.maxLanes) * LANE_WIDTH,
+)
+const commitGraphRows = computed(() => {
+  const map = new Map<string, CommitGraphRow>()
+  for (const row of commitGraph.value.rows) {
+    map.set(row.commitId, row)
+  }
+  return map
+})
+
+function graphRow(commit: Commit): CommitGraphRow {
+  return commitGraphRows.value.get(commit.commit_id) ?? emptyGraphRow
+}
+
+function laneX(lane: number): number {
+  return lane * LANE_WIDTH + LANE_WIDTH / 2
+}
+
+function laneColor(lane: number): string {
+  const index = ((lane % LANE_COLORS.length) + LANE_COLORS.length) % LANE_COLORS.length
+  return LANE_COLORS[index]
+}
+
+function incomingPath(edge: CommitGraphEdge): string {
+  const x1 = laneX(edge.from)
+  const x2 = laneX(edge.to)
+  if (x1 === x2) return `M ${x1} 0 L ${x2} 50`
+  return `M ${x1} 0 C ${x1} 25 ${x2} 25 ${x2} 50`
+}
+
+function outgoingPath(edge: CommitGraphEdge): string {
+  const x1 = laneX(edge.from)
+  const x2 = laneX(edge.to)
+  if (x1 === x2) return `M ${x1} 50 L ${x2} 100`
+  return `M ${x1} 50 C ${x1} 75 ${x2} 75 ${x2} 100`
+}
 
 function applyRevset(value: string = revsetInput.value): void {
   const repoId = activeRepoId.value
@@ -384,7 +448,7 @@ onUnmounted(() => {
         role="button"
         tabindex="0"
         :data-commit-id="commit.commit_id"
-        class="group relative block w-full cursor-pointer border-b border-zinc-900/80 px-3 py-2.5 text-left transition-colors"
+        class="group relative flex w-full cursor-pointer items-stretch gap-2 border-b border-zinc-900/80 px-3 text-left transition-colors"
         :class="
           commit.commit_id === selectedCommitId
             ? 'bg-zinc-800/70'
@@ -400,6 +464,65 @@ onUnmounted(() => {
           aria-hidden="true"
         ></span>
 
+        <div
+          class="relative shrink-0 self-stretch"
+          :style="{ width: `${commitGraphWidth}px` }"
+          aria-hidden="true"
+        >
+          <svg
+            class="absolute inset-0 h-full w-full overflow-visible"
+            :viewBox="`0 0 ${commitGraphWidth} 100`"
+            preserveAspectRatio="none"
+          >
+            <line
+              v-for="lane in graphRow(commit).through"
+              :key="`through-${commit.commit_id}-${lane}`"
+              :x1="laneX(lane)"
+              :x2="laneX(lane)"
+              y1="0"
+              y2="100"
+              :stroke="laneColor(lane)"
+              stroke-width="1.5"
+              stroke-linecap="round"
+            />
+            <path
+              v-for="(edge, edgeIndex) in graphRow(commit).incoming"
+              :key="`in-${commit.commit_id}-${edgeIndex}`"
+              :d="incomingPath(edge)"
+              fill="none"
+              :stroke="laneColor(edge.from)"
+              stroke-width="1.5"
+              stroke-linecap="round"
+            />
+            <path
+              v-for="(edge, edgeIndex) in graphRow(commit).outgoing"
+              :key="`out-${commit.commit_id}-${edgeIndex}`"
+              :d="outgoingPath(edge)"
+              fill="none"
+              :stroke="laneColor(edge.to)"
+              stroke-width="1.5"
+              stroke-linecap="round"
+            />
+          </svg>
+          <span
+            class="absolute rounded-full border-2 border-zinc-950"
+            :class="
+              commit.current_working_copy
+                ? 'h-3 w-3 shadow-[0_0_0_2px_rgba(252,211,77,0.65)]'
+                : (commit.working_copies?.length ?? 0) > 0
+                  ? 'h-2.5 w-2.5 shadow-[0_0_0_2px_rgba(56,189,248,0.55)]'
+                  : 'h-2 w-2'
+            "
+            :style="{
+              left: `${laneX(graphRow(commit).nodeLane)}px`,
+              top: '50%',
+              transform: 'translate(-50%, -50%)',
+              backgroundColor: laneColor(graphRow(commit).nodeLane),
+            }"
+          ></span>
+        </div>
+
+        <div class="min-w-0 flex-1 py-2.5">
         <span class="flex items-center gap-1.5">
           <span
             v-if="commit.current_working_copy"
@@ -523,6 +646,7 @@ onUnmounted(() => {
             {{ formatRelativeTime(commit.author_timestamp) }}
           </span>
         </span>
+        </div>
 
         <div
           v-if="menuOpenCommitId === commit.commit_id"
