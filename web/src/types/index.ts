@@ -5,6 +5,8 @@ export interface Repository {
   id: string
   name: string
   path: string
+  shared_repo_path: string
+  workspace_name: string
   default_revset: string
   unresolved_count: number
   exists: boolean
@@ -30,6 +32,7 @@ export interface Commit {
   conflict: boolean
   immutable: boolean
   current_working_copy: boolean
+  working_copies: string[]
   unresolved_count: number
 }
 
@@ -83,6 +86,7 @@ export interface Thread {
   repo_id: string
   repo_name?: string
   repo_path?: string
+  shared_repo_path?: string
   change_id: string
   commit_id: string
   file_path: string
@@ -218,6 +222,7 @@ export type SSEEventType =
 export interface SSEEvent {
   type: SSEEventType | string
   repo_id: string
+  shared_repo_path?: string
   thread_id?: string
   change_id?: string
 }

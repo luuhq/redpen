@@ -2,12 +2,15 @@ package db
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"redpen/internal/repoinfo"
 )
 
 func testContext(t *testing.T) context.Context {
@@ -773,4 +776,164 @@ func mustAddReply(t *testing.T, store *Store, threadID, authorType, authorName, 
 		t.Fatalf("AddReply(%s): %v", threadID, err)
 	}
 	return &thread.Comments[len(thread.Comments)-1]
+}
+
+func TestMigrationBackfillsSharedRepoPath(t *testing.T) {
+	ctx := testContext(t)
+	dbPath := filepath.Join(t.TempDir(), "legacy.db")
+	legacyDir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(legacyDir, ".jj", "repo"), 0o755); err != nil {
+		t.Fatalf("mkdir legacy jj repo: %v", err)
+	}
+
+	legacy, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("open legacy db: %v", err)
+	}
+	if _, err := legacy.Exec(`
+		CREATE TABLE repositories (
+			id TEXT PRIMARY KEY,
+			name TEXT NOT NULL UNIQUE,
+			path TEXT NOT NULL UNIQUE,
+			default_revset TEXT NOT NULL DEFAULT '',
+			created_at TEXT NOT NULL,
+			updated_at TEXT NOT NULL
+		);
+	`); err != nil {
+		t.Fatalf("create legacy schema: %v", err)
+	}
+	if _, err := legacy.Exec(`
+		INSERT INTO repositories (id, name, path, default_revset, created_at, updated_at)
+		VALUES ('legacy-id', 'legacy', ?, '', 'now', 'now');
+	`, legacyDir); err != nil {
+		t.Fatalf("insert legacy repo: %v", err)
+	}
+	if err := legacy.Close(); err != nil {
+		t.Fatalf("close legacy db: %v", err)
+	}
+
+	store, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open legacy db: %v", err)
+	}
+	defer store.Close()
+
+	repo, err := store.GetRepo(ctx, "legacy-id")
+	if err != nil {
+		t.Fatalf("GetRepo legacy: %v", err)
+	}
+	wantShared, err := repoinfo.SharedRepoPath(legacyDir)
+	if err != nil {
+		t.Fatalf("SharedRepoPath(legacy): %v", err)
+	}
+	if repo.SharedRepoPath != wantShared {
+		t.Fatalf("legacy SharedRepoPath = %q, want resolved %q", repo.SharedRepoPath, wantShared)
+	}
+	if repo.WorkspaceName != "" {
+		t.Fatalf("legacy WorkspaceName = %q, want empty", repo.WorkspaceName)
+	}
+}
+
+func TestSharedRepositoryWorkspaces(t *testing.T) {
+	ctx := testContext(t)
+	store := openTestStore(t)
+	root := t.TempDir()
+	mainPath := mustMkdir(t, filepath.Join(root, "main"))
+	sidePath := mustMkdir(t, filepath.Join(root, "side"))
+	sharedPath := mustMkdir(t, filepath.Join(root, "shared-repo"))
+
+	// Give the main workspace a real .jj/repo pointer so path resolution can
+	// map an unregistered linked workspace back to this repository.
+	if err := os.MkdirAll(filepath.Join(mainPath, ".jj"), 0o755); err != nil {
+		t.Fatalf("mkdir main .jj: %v", err)
+	}
+	if err := os.Symlink(sharedPath, filepath.Join(mainPath, ".jj", "repo")); err != nil {
+		t.Fatalf("symlink main repo pointer: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(sidePath, ".jj"), 0o755); err != nil {
+		t.Fatalf("mkdir side .jj: %v", err)
+	}
+	relPointer, err := filepath.Rel(filepath.Join(sidePath, ".jj"), sharedPath)
+	if err != nil {
+		t.Fatalf("relative pointer: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(sidePath, ".jj", "repo"), []byte(relPointer+"\n"), 0o644); err != nil {
+		t.Fatalf("write side repo pointer: %v", err)
+	}
+
+	mainRepo, err := store.CreateRepoWithIdentity(ctx, "main", mainPath, "", RepoIdentity{
+		SharedRepoPath: sharedPath,
+		WorkspaceName:  "default",
+	})
+	if err != nil {
+		t.Fatalf("CreateRepoWithIdentity main: %v", err)
+	}
+
+	// An unregistered linked workspace path resolves to its registered repo.
+	if got, err := store.FindRepoByIdentifier(ctx, filepath.Join(sidePath, "sub", "file.go")); err != nil {
+		t.Fatalf("FindRepoByIdentifier(unregistered workspace path): %v", err)
+	} else if got.ID != mainRepo.ID {
+		t.Fatalf("FindRepoByIdentifier(unregistered workspace path) = %s, want main repo %s", got.ID, mainRepo.ID)
+	}
+
+	sideRepo, err := store.CreateRepoWithIdentity(ctx, "side", sidePath, "", RepoIdentity{
+		SharedRepoPath: sharedPath,
+		WorkspaceName:  "side",
+	})
+	if err != nil {
+		t.Fatalf("CreateRepoWithIdentity side: %v", err)
+	}
+	if mainRepo.SharedRepoPath != sideRepo.SharedRepoPath {
+		t.Fatalf("shared paths differ: %q vs %q", mainRepo.SharedRepoPath, sideRepo.SharedRepoPath)
+	}
+
+	thread := mustCreateThread(t, store, mainRepo.ID, "changeWS", "commitWS", "file.go", "shared comment")
+
+	// Comments created from one workspace are visible through another.
+	for _, repoID := range []string{mainRepo.ID, sideRepo.ID} {
+		threads, err := store.ListThreads(ctx, ListThreadsFilter{RepoID: repoID, Status: "unresolved"})
+		if err != nil {
+			t.Fatalf("ListThreads(%s): %v", repoID, err)
+		}
+		if len(threads) != 1 || threads[0].ID != thread.ID {
+			t.Fatalf("ListThreads(%s) = %+v, want shared thread %s", repoID, threads, thread.ID)
+		}
+		counts, err := store.UnresolvedCountsByChange(ctx, repoID)
+		if err != nil {
+			t.Fatalf("UnresolvedCountsByChange(%s): %v", repoID, err)
+		}
+		if counts["changeWS"] != 1 {
+			t.Fatalf("counts(%s) = %#v, want changeWS:1", repoID, counts)
+		}
+	}
+
+	repos, err := store.ListRepos(ctx)
+	if err != nil {
+		t.Fatalf("ListRepos: %v", err)
+	}
+	for _, repo := range repos {
+		if repo.UnresolvedCount != 1 {
+			t.Errorf("repo %s unresolved_count = %d, want shared count 1", repo.Name, repo.UnresolvedCount)
+		}
+	}
+
+	// Removing one workspace keeps shared comments and reassigns them.
+	if err := store.DeleteRepo(ctx, mainRepo.ID); err != nil {
+		t.Fatalf("DeleteRepo(main): %v", err)
+	}
+	remaining, err := store.GetThread(ctx, thread.ID)
+	if err != nil {
+		t.Fatalf("GetThread after deleting one workspace: %v", err)
+	}
+	if remaining.RepoID != sideRepo.ID {
+		t.Fatalf("thread repo_id after reassignment = %s, want %s", remaining.RepoID, sideRepo.ID)
+	}
+
+	// Removing the last workspace deletes the shared comments.
+	if err := store.DeleteRepo(ctx, sideRepo.ID); err != nil {
+		t.Fatalf("DeleteRepo(side): %v", err)
+	}
+	if _, err := store.GetThread(ctx, thread.ID); !errors.Is(err, ErrThreadNotFound) {
+		t.Fatalf("GetThread after deleting last workspace error = %v, want ErrThreadNotFound", err)
+	}
 }

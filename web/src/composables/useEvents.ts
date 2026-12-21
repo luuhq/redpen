@@ -118,6 +118,20 @@ async function processBatch(events: SSEEvent[]): Promise<void> {
   }
 }
 
+function eventMatchesActiveRepo(
+  event: SSEEvent,
+  activeRepoId: string | null,
+  activeSharedRepoPath?: string,
+): boolean {
+  if (!event.repo_id && !event.shared_repo_path) return true
+  if (event.repo_id && event.repo_id === activeRepoId) return true
+  return Boolean(
+    event.shared_repo_path &&
+      activeSharedRepoPath &&
+      event.shared_repo_path === activeSharedRepoPath,
+  )
+}
+
 async function handleEvent(event: SSEEvent): Promise<void> {
   const repos = useRepos()
   const commits = useCommits()
@@ -156,7 +170,7 @@ async function handleEvent(event: SSEEvent): Promise<void> {
       return
     }
 
-    if (!event.repo_id || event.repo_id === repoId) {
+    if (eventMatchesActiveRepo(event, repoId, repo.shared_repo_path)) {
       await commits.loadCommits(repoId, {
         revset: commits.revset.value.trim() ? commits.revset.value : repo.default_revset || '',
         limit: commits.limit.value,
@@ -173,7 +187,8 @@ async function handleEvent(event: SSEEvent): Promise<void> {
     return
   }
 
-  if (event.repo_id && event.repo_id !== activeRepoId) {
+  const activeRepo = repos.activeRepo.value
+  if (!eventMatchesActiveRepo(event, activeRepoId, activeRepo?.shared_repo_path)) {
     await repos.loadRepos()
     return
   }

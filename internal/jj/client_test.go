@@ -745,3 +745,77 @@ func TestClientIntegration(t *testing.T) {
 			amendedInfo.ChangeID, amendedInfo.CommitID, oldChangeID, amended[0].CommitID)
 	}
 }
+
+func TestWorkspaceInspectionLabelsAndWriteLock(t *testing.T) {
+	ctx := testContext(t)
+	bin := jjBinary(t)
+	client := NewClient(bin)
+	mainDir := setupWriteRepo(t, bin)
+
+	writeTestFile(t, mainDir, "a.txt", "one\n")
+	runJJ(t, bin, mainDir, "describe", "-m", "main work")
+
+	sideDir := filepath.Join(t.TempDir(), "side")
+	runJJ(t, bin, mainDir, "workspace", "add", sideDir)
+
+	mainInfo, err := client.InspectWorkspace(ctx, mainDir)
+	if err != nil {
+		t.Fatalf("InspectWorkspace(main): %v", err)
+	}
+	sideInfo, err := client.InspectWorkspace(ctx, sideDir)
+	if err != nil {
+		t.Fatalf("InspectWorkspace(side): %v", err)
+	}
+	if mainInfo.WorkspaceName != "default" {
+		t.Errorf("main workspace name = %q, want default", mainInfo.WorkspaceName)
+	}
+	if sideInfo.WorkspaceName != "side" {
+		t.Errorf("side workspace name = %q, want side", sideInfo.WorkspaceName)
+	}
+	if mainInfo.SharedRepoPath == "" || mainInfo.SharedRepoPath != sideInfo.SharedRepoPath {
+		t.Fatalf("shared repo paths = %q and %q, want equal non-empty", mainInfo.SharedRepoPath, sideInfo.SharedRepoPath)
+	}
+	wantSideRoot, err := filepath.EvalSymlinks(sideDir)
+	if err != nil {
+		wantSideRoot = sideDir
+	}
+	if sideInfo.WorkspaceRoot != wantSideRoot {
+		t.Errorf("side workspace root = %q, want %q", sideInfo.WorkspaceRoot, wantSideRoot)
+	}
+	validatedRoot, err := client.ValidateRepo(ctx, sideDir)
+	if err != nil {
+		t.Fatalf("ValidateRepo(side): %v", err)
+	}
+	if validatedRoot != wantSideRoot {
+		t.Errorf("ValidateRepo(side) = %q, want %q", validatedRoot, wantSideRoot)
+	}
+
+	// Log output labels both workspaces' working-copy commits.
+	commits, err := client.Log(ctx, sideDir, "all()", 20)
+	if err != nil {
+		t.Fatalf("Log(side all()): %v", err)
+	}
+	var sideCurrent, mainOther bool
+	for _, commit := range commits {
+		if commit.WorkingCopies == nil {
+			t.Fatalf("commit %s has nil WorkingCopies", commit.ChangeIDShort)
+		}
+		if commit.CurrentWorkingCopy && hasString(commit.WorkingCopies, "side") {
+			sideCurrent = true
+		}
+		if !commit.CurrentWorkingCopy && hasString(commit.WorkingCopies, "default") {
+			mainOther = true
+		}
+	}
+	if !sideCurrent {
+		t.Errorf("side current working-copy commit not labeled with workspace side: %+v", commits)
+	}
+	if !mainOther {
+		t.Errorf("default workspace working-copy commit not labeled as non-current from side: %+v", commits)
+	}
+
+	// Writes from both workspaces serialize on the shared repository lock.
+	if client.repoLock(mainDir) != client.repoLock(sideDir) {
+		t.Fatal("repoLock(main) and repoLock(side) returned different mutexes")
+	}
+}

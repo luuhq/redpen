@@ -1309,3 +1309,124 @@ func TestStaticSPAFallback(t *testing.T) {
 		t.Fatal("unknown API response has empty error message")
 	}
 }
+
+func TestWorkspaceRegistrationsShareReviewData(t *testing.T) {
+	env := setupTestEnv(t)
+	sideDir := filepath.Join(t.TempDir(), "side")
+	runJJ(t, env.jjBinPath, env.repoDir, "workspace", "add", sideDir)
+
+	mainRepo := env.registerRepo("test-main", "all()")
+	resp := env.request(http.MethodPost, "/api/v1/repos", map[string]any{
+		"path":           sideDir,
+		"name":           "test-side",
+		"default_revset": "all()",
+	})
+	if resp.StatusCode != http.StatusCreated {
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		t.Fatalf("register side workspace status = %d; body: %s", resp.StatusCode, body)
+	}
+	sideRepo := decodeResponse[repoResponse](t, resp)
+
+	if mainRepo.SharedRepoPath == "" || mainRepo.SharedRepoPath != sideRepo.SharedRepoPath {
+		t.Fatalf("shared_repo_path = %q and %q, want equal non-empty", mainRepo.SharedRepoPath, sideRepo.SharedRepoPath)
+	}
+	if mainRepo.WorkspaceName != "default" {
+		t.Errorf("main workspace_name = %q, want default", mainRepo.WorkspaceName)
+	}
+	if sideRepo.WorkspaceName != "side" {
+		t.Errorf("side workspace_name = %q, want side", sideRepo.WorkspaceName)
+	}
+	if sideRepo.Path == mainRepo.Path {
+		t.Fatalf("side workspace path = %q, want distinct path", sideRepo.Path)
+	}
+
+	// Metadata-only edits keep the shared repository identity.
+	resp = env.request(http.MethodPatch, "/api/v1/repos/"+mainRepo.ID, map[string]any{"name": "renamed-main"})
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		t.Fatalf("rename main status = %d; body: %s", resp.StatusCode, body)
+	}
+	renamed := decodeResponse[repoResponse](t, resp)
+	if renamed.SharedRepoPath != mainRepo.SharedRepoPath || renamed.WorkspaceName != "default" {
+		t.Fatalf("renamed repo identity = %q/%q, want preserved", renamed.SharedRepoPath, renamed.WorkspaceName)
+	}
+
+	// Create a thread from the main workspace and read it from the side workspace.
+	thread := mustCreateThreadHTTP(t, env, mainRepo.ID, env.modified.ChangeID, env.modified.CommitID)
+	resp = env.request(http.MethodGet, "/api/v1/repos/"+sideRepo.ID+"/threads?status=all", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("list side threads status = %d, want 200", resp.StatusCode)
+	}
+	listed := decodeResponse[struct {
+		Threads []db.ThreadWithComments `json:"threads"`
+	}](t, resp)
+	if len(listed.Threads) != 1 || listed.Threads[0].ID != thread.ID {
+		t.Fatalf("side threads = %+v, want shared thread %s", listed.Threads, thread.ID)
+	}
+
+	// Both registrations report the shared unresolved count.
+	resp = env.request(http.MethodGet, "/api/v1/repos", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("list repos status = %d, want 200", resp.StatusCode)
+	}
+	repos := decodeResponse[struct {
+		Repos []repoResponse `json:"repos"`
+	}](t, resp)
+	if len(repos.Repos) != 2 {
+		t.Fatalf("listed repos = %d, want 2", len(repos.Repos))
+	}
+	for _, repo := range repos.Repos {
+		if repo.UnresolvedCount != 1 {
+			t.Errorf("repo %s unresolved_count = %d, want 1", repo.Name, repo.UnresolvedCount)
+		}
+	}
+
+	// Log output carries workspace labels for working-copy commits.
+	resp = env.request(http.MethodGet, "/api/v1/repos/"+sideRepo.ID+"/log?revset=all()", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("side log status = %d, want 200", resp.StatusCode)
+	}
+	logResp := decodeResponse[struct {
+		Commits []jj.Commit `json:"commits"`
+	}](t, resp)
+	foundLabeledSide := false
+	for _, commit := range logResp.Commits {
+		for _, ws := range commit.WorkingCopies {
+			if ws == "side" || ws == "default" {
+				foundLabeledSide = true
+			}
+		}
+	}
+	if !foundLabeledSide {
+		t.Fatalf("log commits missing workspace working-copy labels: %+v", logResp.Commits)
+	}
+
+	// Deleting the main registration keeps the thread via the side workspace.
+	resp = env.request(http.MethodDelete, "/api/v1/repos/"+mainRepo.ID, nil)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("delete main repo status = %d, want 204", resp.StatusCode)
+	}
+	resp = env.request(http.MethodGet, "/api/v1/repos/"+sideRepo.ID+"/threads?status=all", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("list side threads after main delete status = %d, want 200", resp.StatusCode)
+	}
+	listed = decodeResponse[struct {
+		Threads []db.ThreadWithComments `json:"threads"`
+	}](t, resp)
+	if len(listed.Threads) != 1 || listed.Threads[0].ID != thread.ID {
+		t.Fatalf("side threads after main delete = %+v, want preserved thread %s", listed.Threads, thread.ID)
+	}
+
+	// Deleting the last registration removes the shared thread.
+	resp = env.request(http.MethodDelete, "/api/v1/repos/"+sideRepo.ID, nil)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("delete side repo status = %d, want 204", resp.StatusCode)
+	}
+	if _, err := env.store.GetThread(context.Background(), thread.ID); !errors.Is(err, db.ErrThreadNotFound) {
+		t.Fatalf("GetThread after last workspace delete error = %v, want ErrThreadNotFound", err)
+	}
+}

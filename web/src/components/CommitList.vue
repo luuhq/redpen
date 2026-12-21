@@ -188,6 +188,17 @@ function isPresetActive(value: string): boolean {
   return revset.value.trim() === value
 }
 
+function otherWorkingCopyWorkspaces(commit: Commit): string[] {
+  const copies = commit.working_copies ?? []
+  if (copies.length === 0) return []
+  const activeName = activeRepo.value?.workspace_name || ''
+  return copies.filter((name) => {
+    if (!commit.current_working_copy) return true
+    if (activeName) return name !== activeName
+    return copies.length > 1
+  })
+}
+
 function descriptionFirstLine(description: string): string {
   const first = (description || '').split('\n')[0]?.trim() ?? ''
   return first
@@ -393,9 +404,21 @@ onUnmounted(() => {
           <span
             v-if="commit.current_working_copy"
             class="inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded bg-amber-500/20 px-1 font-mono text-[10px] font-bold leading-none text-amber-300 ring-1 ring-inset ring-amber-500/30"
-            title="Working copy (@)"
+            :title="
+              activeRepo?.workspace_name
+                ? `Working copy (@) — workspace ${activeRepo.workspace_name}`
+                : 'Working copy (@)'
+            "
           >
             @
+          </span>
+          <span
+            v-for="workspace in otherWorkingCopyWorkspaces(commit)"
+            :key="`wc-${workspace}`"
+            class="inline-flex h-4 shrink-0 items-center justify-center rounded border border-zinc-700 bg-zinc-800/70 px-1 font-mono text-[10px] font-medium leading-none text-zinc-300"
+            :title="`Working copy of workspace ${workspace}`"
+          >
+            {{ workspace }}@
           </span>
           <span
             class="shrink-0 font-mono text-xs font-semibold"

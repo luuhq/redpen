@@ -16,6 +16,8 @@ import (
 	"sync"
 	"time"
 	"unicode"
+
+	"redpen/internal/repoinfo"
 )
 
 const (
@@ -48,7 +50,8 @@ const logTemplate = `"{" ++
   "\"empty\":" ++ if(empty, "true", "false") ++ "," ++
   "\"conflict\":" ++ if(conflict, "true", "false") ++ "," ++
   "\"immutable\":" ++ if(immutable, "true", "false") ++ "," ++
-  "\"current_working_copy\":" ++ if(current_working_copy, "true", "false") ++
+  "\"current_working_copy\":" ++ if(current_working_copy, "true", "false") ++ "," ++
+  "\"working_copies\":" ++ json(self.working_copies().map(|w| w.name())) ++
 "}\n"`
 
 // Client executes the jj CLI against repositories. Read commands run with
@@ -122,16 +125,24 @@ func (c *Client) run(ctx context.Context, repoPath string, args ...string) ([]by
 	return stdout.Bytes(), nil
 }
 
-// ValidateRepo verifies that path is a jj repository (it contains a .jj
-// directory) and returns its canonical, symlink-resolved root path.
-func (c *Client) ValidateRepo(ctx context.Context, path string) (string, error) {
+// WorkspaceInfo describes a registered jj workspace and its shared repository.
+type WorkspaceInfo struct {
+	WorkspaceRoot  string
+	SharedRepoPath string
+	WorkspaceName  string
+}
+
+// InspectWorkspace verifies that path is a jj workspace (it contains a .jj
+// directory) and returns its canonical workspace root, the canonical shared
+// repository storage path, and the jj workspace name when available.
+func (c *Client) InspectWorkspace(ctx context.Context, path string) (WorkspaceInfo, error) {
 	if strings.TrimSpace(path) == "" {
-		return "", fmt.Errorf("repository path must not be empty")
+		return WorkspaceInfo{}, fmt.Errorf("repository path must not be empty")
 	}
 
 	abs, err := filepath.Abs(path)
 	if err != nil {
-		return "", fmt.Errorf("resolve repository path %q: %w", path, err)
+		return WorkspaceInfo{}, fmt.Errorf("resolve repository path %q: %w", path, err)
 	}
 	resolved := abs
 	if sym, err := filepath.EvalSymlinks(abs); err == nil {
@@ -141,27 +152,87 @@ func (c *Client) ValidateRepo(ctx context.Context, path string) (string, error) 
 	info, err := os.Stat(filepath.Join(resolved, ".jj"))
 	if err != nil {
 		if os.IsNotExist(err) {
-			return "", fmt.Errorf("%q is not a jj repository (missing .jj)", path)
+			return WorkspaceInfo{}, fmt.Errorf("%q is not a jj repository (missing .jj)", path)
 		}
-		return "", fmt.Errorf("inspect %q: %w", path, err)
+		return WorkspaceInfo{}, fmt.Errorf("inspect %q: %w", path, err)
 	}
 	if !info.IsDir() {
-		return "", fmt.Errorf("%q is not a jj repository (.jj is not a directory)", path)
+		return WorkspaceInfo{}, fmt.Errorf("%q is not a jj repository (.jj is not a directory)", path)
 	}
 
 	out, err := c.run(ctx, resolved, "root")
 	if err != nil {
-		return "", err
+		return WorkspaceInfo{}, err
 	}
 	root := strings.TrimSpace(string(out))
 	if root == "" {
-		return "", fmt.Errorf("jj root returned an empty path for %q", path)
+		return WorkspaceInfo{}, fmt.Errorf("jj root returned an empty path for %q", path)
 	}
 	root = filepath.Clean(root)
 	if sym, err := filepath.EvalSymlinks(root); err == nil {
 		root = sym
 	}
-	return root, nil
+
+	sharedPath, err := repoinfo.SharedRepoPath(root)
+	if err != nil {
+		return WorkspaceInfo{}, err
+	}
+
+	return WorkspaceInfo{
+		WorkspaceRoot:  root,
+		SharedRepoPath: sharedPath,
+		WorkspaceName:  c.workspaceName(ctx, root),
+	}, nil
+}
+
+// ValidateRepo verifies that path is a jj repository (it contains a .jj
+// directory) and returns its canonical, symlink-resolved workspace root path.
+func (c *Client) ValidateRepo(ctx context.Context, path string) (string, error) {
+	info, err := c.InspectWorkspace(ctx, path)
+	if err != nil {
+		return "", err
+	}
+	return info.WorkspaceRoot, nil
+}
+
+func (c *Client) workspaceName(ctx context.Context, workspaceRoot string) string {
+	out, err := c.run(ctx, workspaceRoot,
+		"workspace", "list",
+		"-T", `self.name() ++ "\t" ++ if(self.root(), self.root(), "") ++ "\n"`,
+	)
+	if err != nil {
+		return ""
+	}
+	canonicalRoot := workspaceRoot
+	if sym, symErr := filepath.EvalSymlinks(canonicalRoot); symErr == nil {
+		canonicalRoot = sym
+	}
+	for _, line := range strings.Split(string(out), "\n") {
+		line = strings.TrimSuffix(line, "\r")
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		name, rootPath, ok := strings.Cut(line, "\t")
+		if !ok {
+			continue
+		}
+		name = strings.TrimSpace(name)
+		rootPath = strings.TrimSpace(rootPath)
+		if name == "" || rootPath == "" {
+			continue
+		}
+		if !filepath.IsAbs(rootPath) {
+			rootPath = filepath.Join(workspaceRoot, rootPath)
+		}
+		rootPath = filepath.Clean(rootPath)
+		if sym, symErr := filepath.EvalSymlinks(rootPath); symErr == nil {
+			rootPath = sym
+		}
+		if rootPath == canonicalRoot {
+			return name
+		}
+	}
+	return ""
 }
 
 // Log returns commits matching revset. An empty revset uses the default
@@ -208,6 +279,9 @@ func (c *Client) log(ctx context.Context, repoPath, revset string, limit int) ([
 		}
 		if commit.Tags == nil {
 			commit.Tags = []string{}
+		}
+		if commit.WorkingCopies == nil {
+			commit.WorkingCopies = []string{}
 		}
 		commits = append(commits, commit)
 	}
@@ -274,7 +348,9 @@ func (c *Client) Diff(ctx context.Context, repoPath, commitID, filePath string, 
 	return ParseUnifiedDiff(string(out)), nil
 }
 
-// repoLock returns the mutex guarding write operations for repoPath.
+// repoLock returns the mutex guarding write operations for repoPath. The key
+// is the shared repository storage path when repoPath is a jj workspace, so
+// writes from different workspaces of the same repository serialize together.
 func (c *Client) repoLock(repoPath string) *sync.Mutex {
 	key := repoPath
 	if abs, err := filepath.Abs(repoPath); err == nil {
@@ -284,6 +360,9 @@ func (c *Client) repoLock(repoPath string) *sync.Mutex {
 		key = resolved
 	}
 	key = filepath.Clean(key)
+	if shared, err := repoinfo.SharedRepoPath(key); err == nil && shared != "" {
+		key = shared
+	}
 
 	c.writeLocksMu.Lock()
 	defer c.writeLocksMu.Unlock()

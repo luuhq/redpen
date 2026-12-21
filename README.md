@@ -13,7 +13,8 @@ Everything is shipped as a single Go binary: the REST API, the Streamable HTTP M
 - Leave inline comments on lines, ranges, files, or whole commits.
 - Comments are anchored to both `change_id` and `commit_id`, so they survive amends and rebases.
 - Threaded replies with `unresolved` / `resolved` state and live updates over Server-Sent Events.
-- Manage registered repositories: add, edit display name/path/default revset, and remove them. Removing a repository deletes its Redpen threads/comments but never touches files or `jj` history on disk.
+- Manage registered repositories/workspaces: add, edit display name/path/default revset, and remove them. Removing the last registered workspace for a jj repository deletes its Redpen threads/comments; removing one workspace preserves shared comments. Files and `jj` history on disk are never touched.
+- Jujutsu workspace support: register the main checkout and/or linked workspaces created with `jj workspace add`. Comments are shared across registered workspaces of the same underlying jj repository, workspace names are labeled on working-copy commits, and MCP path matching resolves paths inside linked workspaces.
 - MCP tools so agents can list repositories and unresolved comments, reply, and resolve threads.
 - SQLite persistence (pure Go, WAL mode, no CGO) with both Streamable HTTP and stdio MCP transports.
 - Read-only `jj` access: browsing never snapshots or locks the working copy.
@@ -27,7 +28,7 @@ make install
 redpen serve
 ```
 
-Open <http://127.0.0.1:9991>. Register a repository by entering the absolute path of a local `jj` repository in the **Add Repo** dialog, then start reviewing. Use the pencil and trash actions in the repository dropdown to edit or remove a registered repository.
+Open <http://127.0.0.1:9991>. Register a repository or linked workspace by entering the absolute path of a local `jj` workspace root in the **Add Repo** dialog, then start reviewing. Use the pencil and trash actions in the repository dropdown to edit or remove a registered workspace.
 
 `make install` builds the Vue frontend (`npm install && npm run build` in `web/`) and runs `go install ./cmd/redpen`, installing `redpen` into `$GOBIN` or `$(go env GOPATH)/bin` (for example, `~/go/bin/redpen`). Make sure that directory is on your `PATH`. If you prefer a local `./bin/redpen` binary instead, run `make build` and execute `./bin/redpen serve`.
 
@@ -43,6 +44,16 @@ Run the test suite (Go race tests plus the frontend type check):
 ```bash
 make test
 ```
+
+## Jujutsu workspaces
+
+Redpen treats each registered path as a jj workspace root. If you register multiple workspaces created with `jj workspace add` that point at the same `.jj/repo`, Redpen groups them as one underlying repository:
+
+- Review threads, unresolved counts, and live updates are shared across all registered workspaces of that repository.
+- Removing one workspace registration keeps the shared review comments; they are deleted only when the last registered workspace for that repository is removed.
+- The commit log labels working-copy commits with their workspace names, so working copies from other workspaces are visible instead of looking like stray empty changes.
+- MCP path matching resolves paths inside an unregistered linked workspace (or a subdirectory) back to the registered repository sharing its `.jj/repo`.
+- Write operations are serialized against the shared repository, so concurrent writes from different registered workspaces do not race inside Redpen.
 
 ## CLI flags and environment variables
 
@@ -119,7 +130,7 @@ Redpen exposes four MCP tools:
 
 | Tool | Description |
 |------|-------------|
-| `list_repositories` | List registered `jj` repositories (name, canonical path, unresolved count). Accepts an optional `path` to match the repo containing an agent's working directory. |
+| `list_repositories` | List registered `jj` workspaces/repositories (name, canonical workspace path, shared repo path, workspace name, unresolved count). Accepts an optional `path`; paths inside a registered repository, subdirectory, or linked workspace of a registered repository resolve to the shared repository. |
 | `list_unresolved_comments` | List unresolved (or optionally resolved) comment threads with repo, `change_id`, `commit_id`, file path, line range, code snippet, and thread history. |
 | `reply_to_comment` | Post an agent reply to a thread, optionally resolving it in the same call. |
 | `resolve_comment` | Mark a thread resolved (or reopen it), optionally posting a closing reply. |

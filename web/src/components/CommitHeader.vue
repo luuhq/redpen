@@ -17,7 +17,7 @@ const props = defineProps<{
   threads: ThreadWithComments[]
 }>()
 
-const { activeRepoId } = useRepos()
+const { activeRepo, activeRepoId } = useRepos()
 const {
   selectCommit,
   showResolved,
@@ -155,6 +155,17 @@ async function submitCommitComment(body: string): Promise<void> {
   }
 }
 
+function otherWorkingCopyWorkspaces(commit: Commit): string[] {
+  const copies = commit.working_copies ?? []
+  if (copies.length === 0) return []
+  const activeName = activeRepo.value?.workspace_name || ''
+  return copies.filter((name) => {
+    if (!commit.current_working_copy) return true
+    if (activeName) return name !== activeName
+    return copies.length > 1
+  })
+}
+
 function summaryDisplayPath(file: FileSummary): string {
   if ((file.status === 'renamed' || file.status === 'copied') && file.old_path) {
     return `${file.old_path} → ${file.path}`
@@ -181,6 +192,17 @@ onUnmounted(() => {
               class="inline-flex items-center rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300 ring-1 ring-inset ring-amber-500/30"
             >
               @ working copy
+              <template v-if="activeRepo?.workspace_name">
+                · {{ activeRepo.workspace_name }}
+              </template>
+            </span>
+            <span
+              v-for="workspace in otherWorkingCopyWorkspaces(commit)"
+              :key="`hwc-${workspace}`"
+              class="rounded border border-zinc-700 bg-zinc-800/70 px-1.5 py-0.5 font-mono text-[10px] font-medium text-zinc-300"
+              :title="`Working copy of workspace ${workspace}`"
+            >
+              {{ workspace }}@ working copy
             </span>
             <span
               v-if="commit.empty"

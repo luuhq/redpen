@@ -13,6 +13,8 @@ import (
 	"time"
 
 	_ "modernc.org/sqlite"
+
+	"redpen/internal/repoinfo"
 )
 
 //go:embed schema.sql
@@ -89,8 +91,106 @@ func OpenDB(path string) (*sql.DB, error) {
 		_ = database.Close()
 		return nil, fmt.Errorf("apply database schema: %w", err)
 	}
+	if err := migrateSchema(database); err != nil {
+		_ = database.Close()
+		return nil, fmt.Errorf("migrate database schema: %w", err)
+	}
 
 	return database, nil
+}
+
+// migrateSchema upgrades databases created by older Redpen versions in place.
+func migrateSchema(database *sql.DB) error {
+	columns, err := tableColumnSet(database, "repositories")
+	if err != nil {
+		return err
+	}
+	if !columns["shared_repo_path"] {
+		if _, err := database.Exec(`ALTER TABLE repositories ADD COLUMN shared_repo_path TEXT NOT NULL DEFAULT ''`); err != nil {
+			return fmt.Errorf("add repositories.shared_repo_path: %w", err)
+		}
+	}
+	if !columns["workspace_name"] {
+		if _, err := database.Exec(`ALTER TABLE repositories ADD COLUMN workspace_name TEXT NOT NULL DEFAULT ''`); err != nil {
+			return fmt.Errorf("add repositories.workspace_name: %w", err)
+		}
+	}
+	if err := backfillSharedRepoPaths(database); err != nil {
+		return err
+	}
+	if _, err := database.Exec(`CREATE INDEX IF NOT EXISTS idx_repositories_shared_repo ON repositories(shared_repo_path)`); err != nil {
+		return fmt.Errorf("create repositories.shared_repo_path index: %w", err)
+	}
+	return nil
+}
+
+// backfillSharedRepoPaths populates shared_repo_path for legacy rows. When
+// the registered path is a real jj workspace, resolve its .jj/repo pointer so
+// separately registered workspaces of the same repository group together.
+func backfillSharedRepoPaths(database *sql.DB) error {
+	rows, err := database.Query(`SELECT id, path FROM repositories WHERE TRIM(shared_repo_path) = ''`)
+	if err != nil {
+		return fmt.Errorf("list repositories needing shared path backfill: %w", err)
+	}
+	type legacyRepo struct {
+		id   string
+		path string
+	}
+	var legacy []legacyRepo
+	for rows.Next() {
+		var repo legacyRepo
+		if err := rows.Scan(&repo.id, &repo.path); err != nil {
+			rows.Close()
+			return fmt.Errorf("scan repository needing shared path backfill: %w", err)
+		}
+		legacy = append(legacy, repo)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return fmt.Errorf("iterate repositories needing shared path backfill: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return fmt.Errorf("close repositories needing shared path backfill: %w", err)
+	}
+
+	for _, repo := range legacy {
+		sharedPath := repo.path
+		if resolved, err := repoinfo.SharedRepoPath(repo.path); err == nil && resolved != "" {
+			sharedPath = resolved
+		}
+		if _, err := database.Exec(`UPDATE repositories SET shared_repo_path = ? WHERE id = ?`, sharedPath, repo.id); err != nil {
+			return fmt.Errorf("backfill repositories.shared_repo_path for %s: %w", repo.id, err)
+		}
+	}
+	return nil
+}
+
+func tableColumnSet(database *sql.DB, table string) (map[string]bool, error) {
+	rows, err := database.Query("PRAGMA table_info(" + table + ")")
+	if err != nil {
+		return nil, fmt.Errorf("inspect %s columns: %w", table, err)
+	}
+	defer rows.Close()
+
+	columns := make(map[string]bool)
+	for rows.Next() {
+		var (
+			cid        int
+			name       string
+			columnType string
+			notNull    int
+			defaultVal any
+			primaryKey int
+		)
+		if err := rows.Scan(&cid, &name, &columnType, &notNull, &defaultVal, &primaryKey); err != nil {
+			return nil, fmt.Errorf("scan %s column: %w", table, err)
+		}
+		columns[name] = true
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate %s columns: %w", table, err)
+	}
+	return columns, nil
 }
 
 func dataSourceName(absPath string) string {

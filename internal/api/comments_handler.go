@@ -116,10 +116,11 @@ func (s *Server) handleCreateThread(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.broker.Publish(events.Event{
-		Type:     "thread_created",
-		RepoID:   thread.RepoID,
-		ThreadID: thread.ID,
-		ChangeID: thread.ChangeID,
+		Type:           "thread_created",
+		RepoID:         thread.RepoID,
+		SharedRepoPath: thread.SharedRepoPath,
+		ThreadID:       thread.ID,
+		ChangeID:       thread.ChangeID,
 	})
 	writeJSON(w, http.StatusCreated, thread)
 }
@@ -163,10 +164,11 @@ func (s *Server) handleAddReply(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.broker.Publish(events.Event{
-		Type:     "comment_added",
-		RepoID:   thread.RepoID,
-		ThreadID: thread.ID,
-		ChangeID: thread.ChangeID,
+		Type:           "comment_added",
+		RepoID:         thread.RepoID,
+		SharedRepoPath: thread.SharedRepoPath,
+		ThreadID:       thread.ID,
+		ChangeID:       thread.ChangeID,
 	})
 	writeJSON(w, http.StatusCreated, thread)
 }
@@ -201,10 +203,11 @@ func (s *Server) handleUpdateThread(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.broker.Publish(events.Event{
-		Type:     "thread_updated",
-		RepoID:   thread.RepoID,
-		ThreadID: thread.ID,
-		ChangeID: thread.ChangeID,
+		Type:           "thread_updated",
+		RepoID:         thread.RepoID,
+		SharedRepoPath: thread.SharedRepoPath,
+		ThreadID:       thread.ID,
+		ChangeID:       thread.ChangeID,
 	})
 	writeJSON(w, http.StatusOK, thread)
 }
@@ -223,10 +226,11 @@ func (s *Server) handleDeleteThread(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.broker.Publish(events.Event{
-		Type:     "thread_deleted",
-		RepoID:   thread.RepoID,
-		ThreadID: thread.ID,
-		ChangeID: thread.ChangeID,
+		Type:           "thread_deleted",
+		RepoID:         thread.RepoID,
+		SharedRepoPath: thread.SharedRepoPath,
+		ThreadID:       thread.ID,
+		ChangeID:       thread.ChangeID,
 	})
 	w.WriteHeader(http.StatusNoContent)
 }

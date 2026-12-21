@@ -13,22 +13,23 @@ import (
 // Thread represents a comment thread anchored to a commit and optionally to a
 // file and line range.
 type Thread struct {
-	ID          string  `json:"id"`
-	RepoID      string  `json:"repo_id"`
-	RepoName    string  `json:"repo_name,omitempty"`
-	RepoPath    string  `json:"repo_path,omitempty"`
-	ChangeID    string  `json:"change_id"`
-	CommitID    string  `json:"commit_id"`
-	FilePath    string  `json:"file_path"`
-	Side        string  `json:"side"`
-	StartLine   *int    `json:"start_line,omitempty"`
-	EndLine     *int    `json:"end_line,omitempty"`
-	LineSnippet string  `json:"line_snippet"`
-	Status      string  `json:"status"`
-	ResolvedBy  string  `json:"resolved_by"`
-	ResolvedAt  *string `json:"resolved_at,omitempty"`
-	CreatedAt   string  `json:"created_at"`
-	UpdatedAt   string  `json:"updated_at"`
+	ID             string  `json:"id"`
+	RepoID         string  `json:"repo_id"`
+	RepoName       string  `json:"repo_name,omitempty"`
+	RepoPath       string  `json:"repo_path,omitempty"`
+	SharedRepoPath string  `json:"shared_repo_path,omitempty"`
+	ChangeID       string  `json:"change_id"`
+	CommitID       string  `json:"commit_id"`
+	FilePath       string  `json:"file_path"`
+	Side           string  `json:"side"`
+	StartLine      *int    `json:"start_line,omitempty"`
+	EndLine        *int    `json:"end_line,omitempty"`
+	LineSnippet    string  `json:"line_snippet"`
+	Status         string  `json:"status"`
+	ResolvedBy     string  `json:"resolved_by"`
+	ResolvedAt     *string `json:"resolved_at,omitempty"`
+	CreatedAt      string  `json:"created_at"`
+	UpdatedAt      string  `json:"updated_at"`
 }
 
 // Comment is a single message in a thread.
@@ -77,6 +78,7 @@ const threadSelect = `SELECT
 	t.repo_id,
 	r.name,
 	r.path,
+	r.shared_repo_path,
 	t.change_id,
 	t.commit_id,
 	t.file_path,
@@ -104,6 +106,7 @@ func scanThread(scanner rowScanner) (*Thread, error) {
 		&thread.RepoID,
 		&thread.RepoName,
 		&thread.RepoPath,
+		&thread.SharedRepoPath,
 		&thread.ChangeID,
 		&thread.CommitID,
 		&thread.FilePath,
@@ -242,7 +245,7 @@ func (s *Store) ListThreads(ctx context.Context, filter ListThreadsFilter) ([]*T
 	args := make([]any, 0, 6)
 
 	if filter.RepoID != "" {
-		conditions = append(conditions, "t.repo_id = ?")
+		conditions = append(conditions, "t.repo_id IN (SELECT id FROM repositories WHERE shared_repo_path = (SELECT shared_repo_path FROM repositories WHERE id = ?))")
 		args = append(args, filter.RepoID)
 	}
 	if changeID := strings.TrimSpace(filter.ChangeID); changeID != "" {
@@ -462,10 +465,12 @@ func (s *Store) DeleteComment(ctx context.Context, commentID string) error {
 // for a repository.
 func (s *Store) UnresolvedCountsByChange(ctx context.Context, repoID string) (map[string]int, error) {
 	rows, err := s.DB.QueryContext(ctx, `
-		SELECT change_id, COUNT(*)
-		FROM comment_threads
-		WHERE repo_id = ? AND status = 'unresolved'
-		GROUP BY change_id`,
+		SELECT t.change_id, COUNT(*)
+		FROM comment_threads t
+		JOIN repositories r ON r.id = t.repo_id
+		WHERE r.shared_repo_path = (SELECT shared_repo_path FROM repositories WHERE id = ?)
+			AND t.status = 'unresolved'
+		GROUP BY t.change_id`,
 		repoID,
 	)
 	if err != nil {

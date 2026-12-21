@@ -24,6 +24,7 @@ type Commit struct {
 	Conflict           bool     `json:"conflict"`
 	Immutable          bool     `json:"immutable"`
 	CurrentWorkingCopy bool     `json:"current_working_copy"`
+	WorkingCopies      []string `json:"working_copies"`
 	UnresolvedCount    int      `json:"unresolved_count"`
 }
 

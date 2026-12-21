@@ -222,15 +222,26 @@ async function setThreadStatus(
   status: ThreadStatus,
   resolvedBy = 'user',
 ): Promise<ThreadWithComments> {
+  const repos = useRepos()
+  const activeRepo = repos.activeRepo.value
   const updated = await apiUpdateThread(threadId, {
     status,
     resolved_by: status === 'resolved' ? resolvedBy : '',
   })
   threads.value = replaceThreadInList(threads.value, updated)
+  const sameSharedRepo = Boolean(
+    activeRepo?.shared_repo_path &&
+      updated.shared_repo_path &&
+      activeRepo.shared_repo_path === updated.shared_repo_path,
+  )
   if (updated.status === 'resolved') {
     unresolvedThreads.value = unresolvedThreads.value.filter((thread) => thread.id !== updated.id)
-  } else if (!unresolvedRepoId.value || unresolvedRepoId.value === updated.repo_id) {
-    unresolvedRepoId.value = updated.repo_id
+  } else if (
+    !unresolvedRepoId.value ||
+    unresolvedRepoId.value === updated.repo_id ||
+    sameSharedRepo
+  ) {
+    unresolvedRepoId.value = repos.activeRepoId.value || updated.repo_id
     unresolvedThreads.value = upsertThread(unresolvedThreads.value, updated, true)
   }
   invalidateThreadsFetch()

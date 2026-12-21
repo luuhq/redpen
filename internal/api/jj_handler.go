@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"redpen/internal/db"
-	"redpen/internal/events"
 )
 
 func (s *Server) lookupRepo(w http.ResponseWriter, r *http.Request) (*db.Repository, bool) {
@@ -147,8 +146,8 @@ func (s *Server) handleCommitDiff(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *Server) writeJJWriteResult(w http.ResponseWriter, repoID, output string) {
-	s.broker.Publish(events.Event{Type: "repo_updated", RepoID: repoID})
+func (s *Server) writeJJWriteResult(w http.ResponseWriter, repo *db.Repository, output string) {
+	s.publishRepoUpdated(repo.ID, repo.SharedRepoPath)
 	writeJSON(w, http.StatusOK, map[string]any{"output": output})
 }
 
@@ -173,7 +172,7 @@ func (s *Server) handleSetBookmark(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	s.writeJJWriteResult(w, repo.ID, output)
+	s.writeJJWriteResult(w, repo, output)
 }
 
 func (s *Server) handleDeleteBookmark(w http.ResponseWriter, r *http.Request) {
@@ -186,7 +185,7 @@ func (s *Server) handleDeleteBookmark(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	s.writeJJWriteResult(w, repo.ID, output)
+	s.writeJJWriteResult(w, repo, output)
 }
 
 type squashRequest struct {
@@ -210,7 +209,7 @@ func (s *Server) handleSquash(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	s.writeJJWriteResult(w, repo.ID, output)
+	s.writeJJWriteResult(w, repo, output)
 }
 
 type describeRequest struct {
@@ -251,7 +250,7 @@ func (s *Server) handleDescribeCommit(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	s.writeJJWriteResult(w, repo.ID, output)
+	s.writeJJWriteResult(w, repo, output)
 }
 
 type gitRemoteRequest struct {
@@ -273,7 +272,7 @@ func (s *Server) handleGitFetch(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	s.writeJJWriteResult(w, repo.ID, output)
+	s.writeJJWriteResult(w, repo, output)
 }
 
 func (s *Server) handleGitPull(w http.ResponseWriter, r *http.Request) {
@@ -291,7 +290,7 @@ func (s *Server) handleGitPull(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	s.writeJJWriteResult(w, repo.ID, output)
+	s.writeJJWriteResult(w, repo, output)
 }
 
 type gitPushRequest struct {
@@ -316,5 +315,5 @@ func (s *Server) handleGitPush(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	s.writeJJWriteResult(w, repo.ID, output)
+	s.writeJJWriteResult(w, repo, output)
 }

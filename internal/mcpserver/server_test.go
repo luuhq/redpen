@@ -708,3 +708,76 @@ func TestNilBroker(t *testing.T) {
 		t.Fatalf("reply+resolve with nil broker = %+v", replied)
 	}
 }
+
+func TestWorkspacePathResolutionAndSharedComments(t *testing.T) {
+	root := t.TempDir()
+	mainDir := filepath.Join(root, "main")
+	sideDir := filepath.Join(root, "side")
+	if err := os.MkdirAll(filepath.Join(mainDir, ".jj", "repo"), 0o755); err != nil {
+		t.Fatalf("mkdir main repo: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(sideDir, ".jj"), 0o755); err != nil {
+		t.Fatalf("mkdir side workspace: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(sideDir, ".jj", "repo"), []byte("../../main/.jj/repo\n"), 0o644); err != nil {
+		t.Fatalf("write side repo pointer: %v", err)
+	}
+
+	store, err := db.Open(filepath.Join(root, "redpen.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	ctx := context.Background()
+	repo, err := store.CreateRepoWithIdentity(ctx, "main", mainDir, "", db.RepoIdentity{
+		SharedRepoPath: filepath.Join(mainDir, ".jj", "repo"),
+		WorkspaceName:  "default",
+	})
+	if err != nil {
+		t.Fatalf("create main repo: %v", err)
+	}
+	thread, err := store.CreateThread(ctx, db.CreateThreadInput{
+		RepoID:     repo.ID,
+		ChangeID:   "workspacechange1",
+		CommitID:   "workspacecommit1",
+		FilePath:   "main.go",
+		Side:       "new",
+		Body:       "shared workspace comment",
+		AuthorType: "user",
+		AuthorName: "user",
+	})
+	if err != nil {
+		t.Fatalf("create thread: %v", err)
+	}
+
+	srv := New(store, nil)
+	serverTransport, clientTransport := mcp.NewInMemoryTransports()
+	serverCtx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	go func() { _ = srv.mcp.Run(serverCtx, serverTransport) }()
+
+	client := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "1.0.0"}, nil)
+	sess, err := client.Connect(ctx, clientTransport, nil)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(func() { _ = sess.Close() })
+
+	// A path inside the unregistered linked workspace resolves to the
+	// registered main workspace sharing the same jj repository.
+	unregisteredPath := filepath.Join(sideDir, "pkg", "main.go")
+	repos := callToolOK[[]repositoryInfo](t, sess, "list_repositories", map[string]any{
+		"path": unregisteredPath,
+	})
+	if len(repos) != 1 || repos[0].ID != repo.ID {
+		t.Fatalf("list_repositories(workspace path) = %+v, want main repo %s", repos, repo.ID)
+	}
+
+	threads := callToolOK[[]threadInfo](t, sess, "list_unresolved_comments", map[string]any{
+		"repo": unregisteredPath,
+	})
+	if len(threads) != 1 || threads[0].ThreadID != thread.ID {
+		t.Fatalf("list_unresolved_comments(workspace path) = %+v, want thread %s", threads, thread.ID)
+	}
+}

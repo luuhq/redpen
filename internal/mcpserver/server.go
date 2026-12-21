@@ -45,8 +45,8 @@ func New(store *db.Store, broker *events.Broker) *Server {
 
 	mcp.AddTool(s.mcp, &mcp.Tool{
 		Name: "list_repositories",
-		Description: "List registered Jujutsu repositories. Optionally pass a filesystem path " +
-			"(including a subdirectory of a registered repository) to resolve the matching repository.",
+		Description: "List registered Jujutsu workspaces/repositories. Optionally pass a filesystem path " +
+			"(including a subdirectory or another workspace of a registered jj repository) to resolve the matching repository.",
 	}, s.listRepositories)
 
 	mcp.AddTool(s.mcp, &mcp.Tool{
@@ -88,6 +88,8 @@ type repositoryInfo struct {
 	ID              string `json:"id"`
 	Name            string `json:"name"`
 	Path            string `json:"path"`
+	SharedRepoPath  string `json:"shared_repo_path"`
+	WorkspaceName   string `json:"workspace_name"`
 	UnresolvedCount int    `json:"unresolved_count"`
 	Exists          bool   `json:"exists"`
 }
@@ -128,6 +130,8 @@ func (s *Server) listRepositories(ctx context.Context, _ *mcp.CallToolRequest, i
 			ID:              repo.ID,
 			Name:            repo.Name,
 			Path:            repo.Path,
+			SharedRepoPath:  repo.SharedRepoPath,
+			WorkspaceName:   repo.WorkspaceName,
 			UnresolvedCount: repo.UnresolvedCount,
 			Exists:          statErr == nil,
 		})
@@ -153,21 +157,22 @@ type commentInfo struct {
 
 // threadInfo is the JSON shape returned by the comment tools.
 type threadInfo struct {
-	ThreadID    string        `json:"thread_id"`
-	RepoID      string        `json:"repo_id"`
-	RepoName    string        `json:"repo_name"`
-	RepoPath    string        `json:"repo_path"`
-	ChangeID    string        `json:"change_id"`
-	CommitID    string        `json:"commit_id"`
-	FilePath    string        `json:"file_path"`
-	Side        string        `json:"side"`
-	StartLine   *int          `json:"start_line,omitempty"`
-	EndLine     *int          `json:"end_line,omitempty"`
-	LineSnippet string        `json:"line_snippet"`
-	Status      string        `json:"status"`
-	CreatedAt   string        `json:"created_at"`
-	UpdatedAt   string        `json:"updated_at"`
-	Comments    []commentInfo `json:"comments"`
+	ThreadID       string        `json:"thread_id"`
+	RepoID         string        `json:"repo_id"`
+	RepoName       string        `json:"repo_name"`
+	RepoPath       string        `json:"repo_path"`
+	SharedRepoPath string        `json:"shared_repo_path"`
+	ChangeID       string        `json:"change_id"`
+	CommitID       string        `json:"commit_id"`
+	FilePath       string        `json:"file_path"`
+	Side           string        `json:"side"`
+	StartLine      *int          `json:"start_line,omitempty"`
+	EndLine        *int          `json:"end_line,omitempty"`
+	LineSnippet    string        `json:"line_snippet"`
+	Status         string        `json:"status"`
+	CreatedAt      string        `json:"created_at"`
+	UpdatedAt      string        `json:"updated_at"`
+	Comments       []commentInfo `json:"comments"`
 }
 
 func (s *Server) listUnresolvedComments(ctx context.Context, _ *mcp.CallToolRequest, in listUnresolvedCommentsInput) (*mcp.CallToolResult, any, error) {
@@ -291,30 +296,32 @@ func (s *Server) publish(eventType string, thread *db.ThreadWithComments) {
 		return
 	}
 	s.broker.Publish(events.Event{
-		Type:     eventType,
-		RepoID:   thread.RepoID,
-		ThreadID: thread.ID,
-		ChangeID: thread.ChangeID,
+		Type:           eventType,
+		RepoID:         thread.RepoID,
+		SharedRepoPath: thread.SharedRepoPath,
+		ThreadID:       thread.ID,
+		ChangeID:       thread.ChangeID,
 	})
 }
 
 func toThreadInfo(thread *db.ThreadWithComments) threadInfo {
 	info := threadInfo{
-		ThreadID:    thread.ID,
-		RepoID:      thread.RepoID,
-		RepoName:    thread.RepoName,
-		RepoPath:    thread.RepoPath,
-		ChangeID:    thread.ChangeID,
-		CommitID:    thread.CommitID,
-		FilePath:    thread.FilePath,
-		Side:        thread.Side,
-		StartLine:   thread.StartLine,
-		EndLine:     thread.EndLine,
-		LineSnippet: thread.LineSnippet,
-		Status:      thread.Status,
-		CreatedAt:   thread.CreatedAt,
-		UpdatedAt:   thread.UpdatedAt,
-		Comments:    make([]commentInfo, 0, len(thread.Comments)),
+		ThreadID:       thread.ID,
+		RepoID:         thread.RepoID,
+		RepoName:       thread.RepoName,
+		RepoPath:       thread.RepoPath,
+		SharedRepoPath: thread.SharedRepoPath,
+		ChangeID:       thread.ChangeID,
+		CommitID:       thread.CommitID,
+		FilePath:       thread.FilePath,
+		Side:           thread.Side,
+		StartLine:      thread.StartLine,
+		EndLine:        thread.EndLine,
+		LineSnippet:    thread.LineSnippet,
+		Status:         thread.Status,
+		CreatedAt:      thread.CreatedAt,
+		UpdatedAt:      thread.UpdatedAt,
+		Comments:       make([]commentInfo, 0, len(thread.Comments)),
 	}
 	for _, comment := range thread.Comments {
 		info.Comments = append(info.Comments, commentInfo{

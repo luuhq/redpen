@@ -95,7 +95,7 @@ onUnmounted(() => {
                 {{ title }}
               </h2>
               <p class="mt-1 text-xs text-zinc-500">
-                Unregister this repository from Redpen.
+                Unregister this jj workspace from Redpen.
               </p>
             </div>
             <button
@@ -133,8 +133,11 @@ onUnmounted(() => {
             <div class="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2.5 text-xs text-rose-200">
               <p class="font-medium text-rose-100">This permanently deletes Redpen data.</p>
               <ul class="mt-1.5 list-disc space-y-1 pl-4 text-rose-200/90">
-                <li>All review threads and comments for this repository, including resolved ones.</li>
-                <li>The repository will disappear from the switcher and from MCP tools.</li>
+                <li>
+                  Review threads and comments are shared by all registered workspaces of the same jj
+                  repository and are deleted only when the last registered workspace is removed.
+                </li>
+                <li>This workspace will disappear from the switcher and from path-based MCP matching.</li>
                 <li>
                   Files and Jujutsu history on disk are <strong>not</strong> deleted or modified.
                 </li>

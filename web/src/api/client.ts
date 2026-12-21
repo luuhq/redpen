@@ -340,6 +340,8 @@ export function openEventStream(handlers: EventStreamHandlers): EventSource | nu
       const sseEvent: SSEEvent = {
         type: typeof parsed.type === 'string' && parsed.type ? parsed.type : fallbackType,
         repo_id: typeof parsed.repo_id === 'string' ? parsed.repo_id : '',
+        shared_repo_path:
+          typeof parsed.shared_repo_path === 'string' ? parsed.shared_repo_path : '',
         thread_id: typeof parsed.thread_id === 'string' ? parsed.thread_id : '',
         change_id: typeof parsed.change_id === 'string' ? parsed.change_id : '',
       }

@@ -106,6 +106,13 @@ onUnmounted(() => {
           <span class="truncate font-mono">
             {{ activeRepo ? activeRepo.name : 'No repository' }}
           </span>
+          <span
+            v-if="activeRepo?.workspace_name"
+            class="hidden shrink-0 rounded bg-zinc-800 px-1 py-0.5 font-mono text-[10px] text-zinc-400 sm:inline"
+            :title="`jj workspace: ${activeRepo.workspace_name}`"
+          >
+            {{ activeRepo.workspace_name }}
+          </span>
         </span>
         <span
           v-if="activeRepo && activeRepo.unresolved_count > 0"
@@ -158,6 +165,13 @@ onUnmounted(() => {
                 <span class="flex items-center gap-1.5">
                   <span class="truncate font-mono text-xs font-medium text-zinc-100">
                     {{ repo.name }}
+                  </span>
+                  <span
+                    v-if="repo.workspace_name"
+                    class="rounded bg-zinc-800 px-1 py-0.5 font-mono text-[10px] font-medium text-zinc-400"
+                    :title="`jj workspace: ${repo.workspace_name}`"
+                  >
+                    {{ repo.workspace_name }}
                   </span>
                   <span
                     v-if="!repo.exists"

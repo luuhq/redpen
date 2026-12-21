@@ -2,6 +2,8 @@ CREATE TABLE IF NOT EXISTS repositories (
     id              TEXT PRIMARY KEY,
     name            TEXT NOT NULL UNIQUE,
     path            TEXT NOT NULL UNIQUE,
+    shared_repo_path TEXT NOT NULL DEFAULT '',
+    workspace_name  TEXT NOT NULL DEFAULT '',
     default_revset  TEXT NOT NULL DEFAULT '',
     created_at      TEXT NOT NULL,
     updated_at      TEXT NOT NULL

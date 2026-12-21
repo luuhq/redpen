@@ -6,10 +6,11 @@ import "sync"
 
 // Event describes a mutation that should be pushed to connected clients.
 type Event struct {
-	Type     string `json:"type"`
-	RepoID   string `json:"repo_id"`
-	ThreadID string `json:"thread_id"`
-	ChangeID string `json:"change_id"`
+	Type           string `json:"type"`
+	RepoID         string `json:"repo_id"`
+	SharedRepoPath string `json:"shared_repo_path,omitempty"`
+	ThreadID       string `json:"thread_id"`
+	ChangeID       string `json:"change_id"`
 }
 
 // subscriberBuffer is the number of events buffered per subscriber. Events are

@@ -25,12 +25,12 @@ const pathInput = ref<HTMLInputElement | null>(null)
 
 const isEdit = computed(() => Boolean(props.repo))
 const title = computed(() =>
-  isEdit.value ? 'Edit Jujutsu Repository' : 'Add Jujutsu Repository',
+  isEdit.value ? 'Edit Jujutsu Repository' : 'Add Jujutsu Workspace',
 )
 const subtitle = computed(() =>
   isEdit.value
-    ? 'Update the registered repository details. Editing the path revalidates the directory on the server; existing comments are preserved.'
-    : 'Register a repository that exists on the Redpen server. Redpen only reads history and never mutates the working copy.',
+    ? 'Update the registered workspace details. Editing the path revalidates it on the server; review comments are shared across registered workspaces of the same jj repository.'
+    : 'Register a jj workspace or main repository checkout that exists on the Redpen server. Comments are shared across registered workspaces of the same jj repository.',
 )
 const submitLabel = computed(() =>
   submitting.value
@@ -180,7 +180,7 @@ onUnmounted(() => {
           <form class="space-y-4 px-5 py-4" @submit.prevent="handleSubmit">
             <div>
               <label for="repo-path" class="mb-1.5 block text-xs font-medium text-zinc-300">
-                Repository path <span class="text-rose-400">*</span>
+                Workspace / repository path <span class="text-rose-400">*</span>
               </label>
               <input
                 id="repo-path"
@@ -195,7 +195,14 @@ onUnmounted(() => {
                 :disabled="submitting"
               />
               <p class="mt-1 text-[11px] text-zinc-500">
-                Absolute path on the server. The directory must contain a <code class="font-mono text-zinc-400">.jj</code> repository.
+                Absolute path to a jj workspace root on the server (main checkout or linked workspace). The directory must contain a <code class="font-mono text-zinc-400">.jj</code> directory.
+              </p>
+              <p
+                v-if="isEdit && repo?.shared_repo_path"
+                class="mt-1 break-all font-mono text-[10px] text-zinc-600"
+                :title="'Shared jj repository storage path'"
+              >
+                shared repo: {{ repo.shared_repo_path }}
               </p>
             </div>
 
