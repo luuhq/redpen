@@ -757,6 +757,9 @@ func TestWorkspaceInspectionLabelsAndWriteLock(t *testing.T) {
 
 	sideDir := filepath.Join(t.TempDir(), "side")
 	runJJ(t, bin, mainDir, "workspace", "add", sideDir)
+	writeTestFile(t, sideDir, "side.txt", "side\n")
+	runJJ(t, bin, sideDir, "describe", "-m", "side work")
+	runJJ(t, bin, sideDir, "new", "-m", "")
 
 	mainInfo, err := client.InspectWorkspace(ctx, mainDir)
 	if err != nil {
@@ -788,6 +791,16 @@ func TestWorkspaceInspectionLabelsAndWriteLock(t *testing.T) {
 	}
 	if validatedRoot != wantSideRoot {
 		t.Errorf("ValidateRepo(side) = %q, want %q", validatedRoot, wantSideRoot)
+	}
+
+	// The default log from the main workspace includes commits on the side
+	// workspace branch, even when they are not themselves heads.
+	defaultCommits, err := client.Log(ctx, mainDir, "", 20)
+	if err != nil {
+		t.Fatalf("Log(default from main): %v", err)
+	}
+	if !containsDescription(defaultCommits, "side work") {
+		t.Fatalf("default log from main workspace missing side branch commit: %+v", defaultCommits)
 	}
 
 	// Log output labels both workspaces' working-copy commits.

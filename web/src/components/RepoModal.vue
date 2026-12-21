@@ -237,7 +237,7 @@ onUnmounted(() => {
                 type="text"
                 spellcheck="false"
                 autocomplete="off"
-                placeholder="ancestors(@, 50) | heads(all())"
+                placeholder="ancestors(@ | heads(all()), 50)"
                 class="block w-full rounded-md border border-zinc-700 bg-zinc-900 px-3 py-2 font-mono text-sm text-zinc-100 placeholder:text-zinc-600 focus:border-red-500/70 focus:outline-none focus:ring-1 focus:ring-red-500/40"
                 :disabled="submitting"
               />

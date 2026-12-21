@@ -26,7 +26,7 @@ const (
 	writeTimeout   = 30 * time.Second
 	defaultLimit   = 50
 	maxLimit       = 500
-	defaultRevset  = "ancestors(@, 50) | heads(all())"
+	defaultRevset  = "ancestors(@ | heads(all()), 50)"
 )
 
 // logTemplate emits one JSON object per commit using JJ's json() helper.

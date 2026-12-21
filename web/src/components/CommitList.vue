@@ -170,7 +170,7 @@ watch(revset, (value) => {
 })
 
 const placeholderRevset = computed(
-  () => activeRepo.value?.default_revset || 'ancestors(@, 50) | heads(all())',
+  () => activeRepo.value?.default_revset || 'ancestors(@ | heads(all()), 50)',
 )
 
 function applyRevset(value: string = revsetInput.value): void {

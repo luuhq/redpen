@@ -232,7 +232,7 @@ jj --no-pager --color=never --ignore-working-copy -R <repo_path> log \
 
 > **Implementation note**: Verify this exact template against the installed `jj 0.48.0` in `internal/jj/client_test.go` (e.g., `json(change_id)` vs `json(change_id.hex())` / `json(change_id.short())`, and `author.timestamp().format(...)` if needed).
 
-- **Default revset** (when none specified): `ancestors(@, 50) | heads(all())` (or `present(@) | ancestors(immutable_heads().., 2) | present(trunk())`, capped by `-n <limit>`).
+- **Default revset** (when none specified): `ancestors(@ | heads(all()), 50)` (or `present(@) | ancestors(immutable_heads().., 2) | present(trunk())`, capped by `-n <limit>`).
 
 ### Commit Diff & File Summary
 - **File summary**:
